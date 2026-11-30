@@ -949,10 +949,12 @@ class CoordinatorRouter:
         logger.info("%s linked to %s", self._conversation.conversation_id, home)
         await self._notice(
             True,
-            "Linked to the web space: plan, tasks, decisions and cards are now shared. "
-            "Each channel keeps its own chat. Next: ask Cadence what the project is about, "
-            "and if you use the web app too, write `/coordinator me` with your personal code "
-            "so you are the same member here.",
+            "Linked to the web space: one conversation for the whole group. What you write here also "
+            "shows on the web (and in the other linked channels), and what they write shows here under "
+            "each person's name. Plan, tasks, decisions and cards are shared. I read this channel only to "
+            "spot missing owners, blockers and open decisions; I never read direct messages, and "
+            "`/coordinator unlink` stops me. To be yourself everywhere, connect your Discord or Slack "
+            "account in your profile on the web app.",
             message.request_id,
         )
         await self._send_state(message.request_id)
