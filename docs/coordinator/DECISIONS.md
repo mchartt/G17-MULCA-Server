@@ -2,6 +2,47 @@
 
 Newest first. Each entry: date, decision, alternatives, reason, status.
 
+## 2026-11-30 · One team across the web, Discord and Slack (approved by the user, built by Claude)
+
+- **Problem:** on Discord and Slack the group's other messages arrived as
+  lines written by Cadence's bot (`**Ada** · Web: text`): it looked as if
+  Cadence spoke for everyone, and members felt they were missing what
+  happened on the web. Being "the same person" needed a code typed within
+  15 minutes; few would find it.
+- **Decision:** (1) one conversation: each copied message is posted under
+  its author's name and picture ("Ada Rossi · web") — Discord through one
+  "Cadence" webhook per channel (permission Manage Webhooks, now in the
+  install button), Slack with `chat:write.customize`; without the
+  permission, the old line (fallback, once per channel). (2) "Connect
+  Discord / Connect Slack" on the web profile with the platform's own
+  sign-in (Discord `identify`, Slack OpenID `openid profile`); the web
+  adapter sends the new coordinator command `account` to every space of
+  the person; MUCA-Server keeps it in `coord_account`, valid in every
+  linked channel. The personal code stays for guests. (3) Brand: bot
+  name, picture and description in one command (`python -m
+  mulca_discord.brand --apply`), card colour Cadence violet, a greeting
+  and a link answer that say what Cadence reads and how to stop it.
+- **Alternatives:** a thread per card (rejected by the user: an endless
+  side chat, Cadence stops closing questions); copying only outcomes
+  (useful but leaves the feeling of missing the conversation); a "chat
+  home" setting (not needed: the server already copies every message to
+  every linked channel since 27/11, only the look was wrong).
+- **Not changed:** the lab's protocol except the additive `account`
+  command; the audio path; with `MULCA_COORDINATOR_ENABLED` off no webhook
+  is made and `OWN_WEBHOOK_IDS` stays empty, so `runtime.on_message`
+  behaves as before.
+- **Re-applied:** the 27/11 "Add Cadence with one button" work
+  (branch `feature/collega-slack-discord-voce`, reverted from gitlab-dev
+  on 27/11) is the base of this branch, as the user asked for a working
+  "Add Cadence to Discord".
+- **Status:** IMPLEMENTED. TESTED OFFLINE only in part (cloud sandbox with
+  no network: MUCA-Server coordinator suite 449 passed with local
+  stand-ins for openai/fastapi, the 4 that need them fail before and after;
+  MULCA: 12 new tests pass, 6 new tests and the Vitest file need the real
+  libraries and were NOT RUN). NOT VERIFIED LIVE: Discord/Slack sign-in,
+  webhook posts, chat:write.customize, Azure. Checklist:
+  UX_FLOWS_CHANNELS.md.
+
 ## 2026-11-27 · Adding Cadence to Discord, Slack and voice with buttons (taken by Claude at the person's request)
 
 - **Problem:** a group could not add Cadence on its own. The web app's
