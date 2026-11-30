@@ -105,6 +105,10 @@ class CoordinatorCommandMessage(CoordinatorIncomingMessage):
         "me",
         # "transcript": what was said in the group's voice call lately (router._on_transcript).
         "transcript",
+        # "account" (additive, 30/11): the web adapter, after the member signed in
+        # with Discord or Slack from their profile: args.account = that account's
+        # member id, args.remove = true to disconnect (router._on_account).
+        "account",
     ]
     member_id: int = Field(alias="memberId")
     args: dict[str, Any] = Field(default_factory=dict)

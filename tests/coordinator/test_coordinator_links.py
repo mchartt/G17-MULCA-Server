@@ -606,3 +606,73 @@ async def test_a_channel_newcomer_with_no_profile_is_asked_for_it_once(tmp_path)
     await web.route_user_text(text(100_000_001, "Ada", "hello"))
     await web.wait_for_background()
     assert not [m for m in await drain(web_q) if isinstance(m, AssistantTextMessage) and "welcome" in m.text]
+
+
+# ----------------------------------------------------------------------
+# Accounts linked from the web profile (30/11): no code typed
+# ----------------------------------------------------------------------
+
+
+async def test_an_account_linked_on_the_web_is_the_same_member_on_discord(tmp_path):
+    group, web, web_q, discord, discord_q = await _linked(tmp_path)
+    # Ada signed in with Discord on her web profile: the adapter sends her Discord user id.
+    await web.route_coordinator(command("account", 100_000_001, account=9001))
+    notice = (await _notices(web_q))[0]
+    assert notice.ok and "Ada" in notice.text
+    # Without anyone typing a code, Chiara's Discord account is Ada in both sessions.
+    assert discord._as_web(9001) == 100_000_001
+    assert discord._roster() == {100_000_001: "Ada", 9002: "Dario", 100_000_002: "Bruno"}
+    await discord.route_coordinator(command("task", 9001, add="Slides", owner=9001))
+    await discord.wait_for_background()
+    state = await group.store_for(WEB).load_state()
+    assert [(t.title, t.owner_id) for t in state.tasks] == [("Slides", 100_000_001)]
+
+
+async def test_a_linked_account_counts_in_a_channel_linked_later(tmp_path):
+    group, web, web_q, discord, discord_q = await _linked(tmp_path)
+    await web.route_coordinator(command("account", 100_000_001, account=9001))
+    await drain(web_q)
+    # A second Discord channel of the same space: Ada is Ada there too.
+    other, other_q = group.router("channel:555", {9001: "chiara_99"})
+    await other.route_coordinator(command("link", 9001, code="AB12CD"))
+    await other.route_coordinator(command("state", 9001))  # the next thing she does there
+    await drain(other_q)
+    assert other._as_web(9001) == 100_000_001
+
+
+async def test_account_link_is_refused_outside_the_web_and_for_web_ids(tmp_path):
+    group, web, web_q, discord, discord_q = await _linked(tmp_path)
+    # Typed in Discord: refused (the platform sign-in happens on the web).
+    await discord.route_coordinator(command("account", 9001, account=9002))
+    assert not (await _notices(discord_q))[0].ok
+    assert discord._as_web(9002) == 9002
+    # A web member id is not a Discord or Slack account: Bruno cannot be taken over.
+    await web.route_coordinator(command("account", 100_000_001, account=100_000_002))
+    assert not (await _notices(web_q))[0].ok
+    await web.route_coordinator(command("account", 100_000_001, account="9002"))
+    assert not (await _notices(web_q))[0].ok
+
+
+async def test_an_account_can_be_disconnected_only_by_its_member(tmp_path):
+    group, web, web_q, discord, discord_q = await _linked(tmp_path)
+    await web.route_coordinator(command("account", 100_000_001, account=9001))
+    await drain(web_q)
+    # Bruno cannot remove Ada's link.
+    await web.route_coordinator(command("account", 100_000_002, account=9001, remove=True))
+    assert not (await _notices(web_q))[0].ok
+    assert discord._as_web(9001) == 100_000_001
+    # Ada can.
+    await web.route_coordinator(command("account", 100_000_001, account=9001, remove=True))
+    assert (await _notices(web_q))[0].ok
+    assert discord._as_web(9001) == 9001
+
+
+async def test_a_personal_code_still_wins_in_its_own_channel(tmp_path):
+    # The old way keeps working: the code used in a channel decides there.
+    group, web, web_q, discord, discord_q = await _linked(tmp_path)
+    await web.route_coordinator(command("account", 100_000_002, account=9001))
+    await drain(web_q)
+    code = await _personal_code(web, web_q)
+    await discord.route_coordinator(command("me", 9001, code=code))
+    assert (await _notices(discord_q))[0].ok
+    assert discord._as_web(9001) == 100_000_001

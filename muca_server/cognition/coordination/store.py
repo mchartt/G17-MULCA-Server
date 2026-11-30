@@ -180,6 +180,18 @@ CREATE TABLE IF NOT EXISTS coord_identity (
     linked_at      REAL NOT NULL,
     PRIMARY KEY (channel, member_id)
 );
+-- One person, one member, from the web profile (30/11): a member links their
+-- Discord or Slack account with the platform's own sign-in ("Connect
+-- Discord" in the web app), so no code is typed. The account's member id is
+-- the same in every channel of that platform (a Discord user id; a Slack id
+-- as slack/ids.py turns it into an integer), so one row covers every linked
+-- channel of the group, also those linked later.
+CREATE TABLE IF NOT EXISTS coord_account (
+    member_id      INTEGER PRIMARY KEY,
+    web_member_id  INTEGER NOT NULL,
+    web_name       TEXT NOT NULL,
+    linked_at      REAL NOT NULL
+);
 """
 
 IDENTITY_CODE_SECONDS = 15 * 60
@@ -668,16 +680,56 @@ class CoordinationStore:
         return web_member_id, web_name
 
     async def identities(self, channel: str) -> dict[int, tuple[int, str]]:
-        """This channel's members that are web members: channel member id -> (web member id, web name)."""
+        """
+        This channel's members that are web members: channel member id ->
+        (web member id, web name). An account linked from the web profile
+        (coord_account) counts in every channel; a personal code used in
+        this channel (coord_identity) wins for this channel.
+        """
         db = await self._connect()
         try:
+            cursor = await db.execute("SELECT member_id, web_member_id, web_name FROM coord_account")
+            accounts = await cursor.fetchall()
             cursor = await db.execute(
                 "SELECT member_id, web_member_id, web_name FROM coord_identity WHERE channel = ?", (channel,)
             )
             rows = await cursor.fetchall()
         finally:
             await db.close()
-        return {int(r[0]): (int(r[1]), str(r[2])) for r in rows}
+        found = {int(r[0]): (int(r[1]), str(r[2])) for r in accounts}
+        found.update({int(r[0]): (int(r[1]), str(r[2])) for r in rows})
+        return found
+
+    async def link_account(self, member_id: int, web_member_id: int, web_name: str, now: float) -> None:
+        """
+        The web member `web_member_id` signed in with the Discord or Slack
+        account whose member id is `member_id`: from now on that account is
+        this web member in every channel of the group. A second link of the
+        same account replaces the first (the account belongs to one member);
+        the open tasks the account owned move to the web member.
+        """
+        db = await self._connect()
+        try:
+            await db.execute(
+                "INSERT OR REPLACE INTO coord_account (member_id, web_member_id, web_name, linked_at) VALUES (?, ?, ?, ?)",
+                (member_id, web_member_id, web_name, now),
+            )
+            await db.execute("UPDATE coord_task SET owner_id = ? WHERE owner_id = ?", (web_member_id, member_id))
+            await db.commit()
+        finally:
+            await db.close()
+
+    async def unlink_account(self, web_member_id: int, member_id: int) -> bool:
+        """The web member disconnects that account; False if it was not theirs."""
+        db = await self._connect()
+        try:
+            cursor = await db.execute(
+                "DELETE FROM coord_account WHERE member_id = ? AND web_member_id = ?", (member_id, web_member_id)
+            )
+            await db.commit()
+            return cursor.rowcount > 0
+        finally:
+            await db.close()
 
     async def progress_checkins(self) -> list[dict]:
         """Every check-in row (task_id, due_date, member_id, asked_at, answer, answered_at)."""
