@@ -64,3 +64,13 @@ _SUFFIX = re.compile(r"(?: \d+)?(?: \((?:Web|Discord|Slack)\))?$")
 def base_name(label: str) -> str:
     """The display name without what distinct_names added: "Ada 2 (Discord)" -> "Ada"."""
     return _SUFFIX.sub("", (label or "").strip()) or (label or "").strip()
+
+
+# Web member ids are in [1e8, 1e9) (MULCA web/store.py): never a Discord user
+# id (a snowflake, far larger) nor a Slack id (above 2**62, slack/ids.py).
+WEB_MEMBER_IDS = range(10**8, 10**9)
+
+
+def is_web_member_id(member_id: int) -> bool:
+    """True for an id the web app gave a member of a space."""
+    return member_id in WEB_MEMBER_IDS

@@ -63,7 +63,7 @@ from ...protocol.outgoing import AssistantTextMessage
 from .card_requests import CardRequests
 from .catchup import CatchUp, channel_of, summary_line
 from .checkin_timer import CheckinTimer
-from .names import distinct_names
+from .names import distinct_names, is_web_member_id
 
 from .links import LINKABLE, WEB_PREFIX, GroupLinks, LinkError, LiveGroups
 from .models import (
@@ -491,6 +491,13 @@ class CoordinatorRouter:
                 await self._on_me(message)
             except Exception:
                 logger.exception("%s could not handle the personal code", self._conversation.conversation_id)
+                await self._fail(message.event, request_id)
+            return
+        if not isinstance(message, ProposalResponseMessage) and message.command == "account":
+            try:
+                await self._on_account(message)
+            except Exception:
+                logger.exception("%s could not link an account", self._conversation.conversation_id)
                 await self._fail(message.event, request_id)
             return
         # From here on the member acts as their web self, if they said who they are.
@@ -942,10 +949,12 @@ class CoordinatorRouter:
         logger.info("%s linked to %s", self._conversation.conversation_id, home)
         await self._notice(
             True,
-            "Linked to the web space: plan, tasks, decisions and cards are now shared. "
-            "Each channel keeps its own chat. Next: ask Cadence what the project is about, "
-            "and if you use the web app too, write `/coordinator me` with your personal code "
-            "so you are the same member here.",
+            "Linked to the web space: one conversation for the whole group. What you write here also "
+            "shows on the web (and in the other linked channels), and what they write shows here under "
+            "each person's name. Plan, tasks, decisions and cards are shared. I read this channel only to "
+            "spot missing owners, blockers and open decisions; I never read direct messages, and "
+            "`/coordinator unlink` stops me. To be yourself everywhere, connect your Discord or Slack "
+            "account in your profile on the web app.",
             message.request_id,
         )
         await self._send_state(message.request_id)
@@ -1011,6 +1020,40 @@ class CoordinatorRouter:
             "cards follow you on both.",
             request_id,
         )
+        await self._send_state(request_id)
+
+    async def _on_account(self, message: CoordinatorCommandMessage) -> None:
+        """
+        One person, one member, without codes (30/11). The web adapter sends
+        this after the member signed in with Discord or Slack from their web
+        profile, so the platform itself proved the account is theirs:
+        args.account = that account's member id (a Discord user id, or a
+        Slack id as an integer), args.remove = true to disconnect it. Only a
+        web space accepts it, and only for the member who sends it.
+        """
+        here = self._conversation.conversation_id
+        request_id = message.request_id
+        if not here.startswith(WEB_PREFIX):
+            await self._notice(False, "Connect your Discord or Slack account from your profile in the web app.", request_id)
+            return
+        account = message.args.get("account")
+        if isinstance(account, bool) or not isinstance(account, int) or is_web_member_id(account) or account <= 0:
+            await self._notice(False, "This account cannot be connected.", request_id)
+            return
+        store = self._store_now()
+        if message.args.get("remove") is True:
+            removed = await store.unlink_account(message.member_id, account)
+            text = "Disconnected." if removed else "This account was not connected to you."
+        else:
+            name = self._conversation.participants().get(message.member_id) or self._roster().get(message.member_id) or "member"
+            await store.link_account(account, message.member_id, name, time.time())
+            removed, text = True, f"Connected: on Discord and Slack you are {name} too."
+        # Every open session of the group reads the identities again.
+        for router in [self, *self._peers()]:
+            router._identities = None
+            await router._load_identities()
+        logger.info("%s web member %s %s account %s", here, message.member_id, "linked" if removed else "kept", account)
+        await self._notice(removed, text, request_id)
         await self._send_state(request_id)
 
     async def _on_unlink(self, message: CoordinatorCommandMessage) -> None:

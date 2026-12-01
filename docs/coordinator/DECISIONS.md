@@ -2,6 +2,85 @@
 
 Newest first. Each entry: date, decision, alternatives, reason, status.
 
+## 2026-11-30 · One team across the web, Discord and Slack (approved by the user, built by Claude)
+
+- **Problem:** on Discord and Slack the group's other messages arrived as
+  lines written by Cadence's bot (`**Ada** · Web: text`): it looked as if
+  Cadence spoke for everyone, and members felt they were missing what
+  happened on the web. Being "the same person" needed a code typed within
+  15 minutes; few would find it.
+- **Decision:** (1) one conversation: each copied message is posted under
+  its author's name and picture ("Ada Rossi · web") — Discord through one
+  "Cadence" webhook per channel (permission Manage Webhooks, now in the
+  install button), Slack with `chat:write.customize`; without the
+  permission, the old line (fallback, once per channel). (2) "Connect
+  Discord / Connect Slack" on the web profile with the platform's own
+  sign-in (Discord `identify`, Slack OpenID `openid profile`); the web
+  adapter sends the new coordinator command `account` to every space of
+  the person; MUCA-Server keeps it in `coord_account`, valid in every
+  linked channel. The personal code stays for guests. (3) Brand: bot
+  name, picture and description in one command (`python -m
+  mulca_discord.brand --apply`), card colour Cadence violet, a greeting
+  and a link answer that say what Cadence reads and how to stop it.
+- **Alternatives:** a thread per card (rejected by the user: an endless
+  side chat, Cadence stops closing questions); copying only outcomes
+  (useful but leaves the feeling of missing the conversation); a "chat
+  home" setting (not needed: the server already copies every message to
+  every linked channel since 27/11, only the look was wrong).
+- **Not changed:** the lab's protocol except the additive `account`
+  command; the audio path; with `MULCA_COORDINATOR_ENABLED` off no webhook
+  is made and `OWN_WEBHOOK_IDS` stays empty, so `runtime.on_message`
+  behaves as before.
+- **Re-applied:** the 27/11 "Add Cadence with one button" work
+  (branch `feature/collega-slack-discord-voce`, reverted from gitlab-dev
+  on 27/11) is the base of this branch, as the user asked for a working
+  "Add Cadence to Discord".
+- **Status:** IMPLEMENTED. TESTED OFFLINE only in part (cloud sandbox with
+  no network: MUCA-Server coordinator suite 449 passed with local
+  stand-ins for openai/fastapi, the 4 that need them fail before and after;
+  MULCA: 12 new tests pass, 6 new tests and the Vitest file need the real
+  libraries and were NOT RUN). NOT VERIFIED LIVE: Discord/Slack sign-in,
+  webhook posts, chat:write.customize, Azure. Checklist:
+  UX_FLOWS_CHANNELS.md.
+
+## 2026-11-27 · Adding Cadence to Discord, Slack and voice with buttons (taken by Claude at the person's request)
+
+- **Problem:** a group could not add Cadence on its own. The web app's
+  Connect dialog said "Ask your team who has the invite link of the bot"
+  (no link existed); Slack needed each group to create an app, copy two
+  tokens and restart the server (one workspace per server); voice needed
+  `/coordinator voice` typed while sitting in the call.
+- **Decision:** one Cadence app per platform, run by the team; groups add
+  it with a button. (1) Web: `GET /api/connect` and the dialog show
+  **Add Cadence to Discord** (bot invite address from `DISCORD_CLIENT_ID`,
+  with the permissions the coordinator and voice need) and **Add Cadence to
+  Slack** (OAuth v2, signed 10-minute state, token per workspace saved
+  server side, deleted on `app_uninstalled`). Then one step everywhere:
+  paste the space's link in the channel (unchanged). (2) Slack serves many
+  workspaces from one Socket Mode process (`slack/workspaces.py`); the old
+  `SLACK_BOT_TOKEN` setup still works. (3) Discord: Cadence greets a new
+  server with the two steps; after a pasted link it offers voice with one
+  click (button, or a menu of voice channels), same effect as
+  `/coordinator voice`, and tells the channel who turned it on. (4) The
+  personal code is optional, folded away. (5) Slack voice: said plainly
+  that bots cannot join huddles; voice is Discord only.
+- **Alternatives:** (a) better written guides only (rejected: non-experts
+  still create bots and copy tokens); (b) each group hosts its own bot
+  (rejected: same); (c) a web voice room in the app (rejected for now: new
+  Realtime/audio path, which the project rules keep untouched without a
+  specific decision); (d) auto-joining any voice channel without asking
+  (rejected: consent; the group chooses with a click that everyone sees).
+- **Not changed:** the audio/Realtime path (`voice/`), MUCA-Server, the
+  protocol, the lab's commands; with `MULCA_COORDINATOR_ENABLED` off nothing
+  new runs on Discord (greeting and voice offer live in the coordinator
+  bridge). Secrets only in env (`SLACK_CLIENT_SECRET`) and in the server's
+  SQLite (`slack_installs.sqlite3`), never sent to the browser.
+- **Status:** IMPLEMENTED/TESTED OFFLINE (G17-MULCA-Project branch
+  `claude/project-thread-x2m2ql`: 12 pytest in `tests/test_easy_connect.py`,
+  2 Vitest; full suites green). NOT VERIFIED LIVE: the real Discord and
+  Slack install round trips, a second Slack workspace, uninstall. Voice on
+  the Render server is still NOT VERIFIED (Azure, `AZURE_SETUP.md`).
+
 ## 2026-11-27 · CS7-W1 the blocker writer may say "no dependency" (approved by Matteo)
 
 - **Problem:** a CS7 card had one filter only, the Realtime judge that fires
