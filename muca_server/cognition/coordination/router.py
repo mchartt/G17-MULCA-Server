@@ -63,6 +63,7 @@ from ...protocol.outgoing import AssistantTextMessage
 from .card_requests import CardRequests
 from .catchup import CatchUp, channel_of, summary_line
 from .checkin_timer import CheckinTimer
+from .digest import DigestTimer, run_digest
 from .names import distinct_names
 
 from .links import LINKABLE, WEB_PREFIX, GroupLinks, LinkError, LiveGroups
@@ -146,6 +147,7 @@ class CoordinatorRouter:
         today: Callable[[], date] = date.today,
         proactive_writer: ProactiveWriter | None = None,
         checkin_interval_seconds: float = 0.0,
+        digest_interval_seconds: float = 0.0,
         links: GroupLinks | None = None,
         live: LiveGroups | None = None,
         catchup: CatchUp | None = None,
@@ -266,6 +268,8 @@ class CoordinatorRouter:
             run_checkin=self._timed_checkin,
             run_progress=self.progress.sweep if self.progress is not None else None,
         )
+        # What changed on the board, told in a linked Discord or Slack channel (digest.py; off when 0).
+        self.digest_timer = DigestTimer(interval_seconds=digest_interval_seconds, run=self._digest)
 
     def __getattr__(self, name: str) -> Any:
         """Everything not defined here is the Conversation's (see module docstring)."""
@@ -276,6 +280,7 @@ class CoordinatorRouter:
         await self._conversation.start()
         self._join_live()
         self.checkin_timer.start()
+        self.digest_timer.start()
         # Voice: every spoken turn, once transcribed, is kept and shared (_on_voice).
         listeners = getattr(self._conversation, "transcript_listeners", None)
         if isinstance(listeners, list):
@@ -284,6 +289,7 @@ class CoordinatorRouter:
     async def close(self) -> None:
         """Session worker: stop the timer and the opener, then close the Conversation as before."""
         await self.checkin_timer.close()
+        await self.digest_timer.close()
         await self.opener.close()
         for task in list(self._welcomes):
             task.cancel()
@@ -1159,6 +1165,22 @@ class CoordinatorRouter:
             previous = await store.mark("proactive")
             await store.save_mark("proactive", previous[0] if previous else 0, time.time())
         return posted
+
+    async def _digest(self) -> bool:
+        """One look of the digest timer (digest.py): post what changed on the board, if anything."""
+        conversation = self._conversation
+        if conversation.is_private or conversation.is_ephemeral or not conversation.conversation_id:
+            return False
+        return await run_digest(
+            conversation_id=conversation.conversation_id,
+            linked=self._home() != conversation.conversation_id,
+            store=self._store_now(),
+            interval_seconds=self.digest_timer.interval,
+            busy=self._busy,
+            names=self._roster,
+            language=self._language,
+            say=self._say,
+        )
 
     async def _open_card_titles(self) -> set[str]:
         """Titles and topics of the cards waiting for a click (CS6 asks nothing a card already covers)."""
