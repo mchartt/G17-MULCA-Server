@@ -52,6 +52,7 @@ group member applies it, inside one database transaction.
 | `settings.py` | 50 | The on/off switch, the proposal lifetime, the timed check-in interval and the text model, from the environment. |
 | `card_requests.py` | 60 | Helpful (feedback on a proactive card, FR21) and the `card` command (a card sent back to the asker). No model, no state change. |
 | `checkin_timer.py` | 90 | The check-in on time (FR15): every `MUCA_COORDINATOR_CHECKIN_HOURS`, card only when something is late or at risk. |
+| `digest.py` | 251 | What changed on the board (new task, owner, deadline, done, blocked, removed, decision), told in a linked Discord or Slack channel every `MUCA_COORDINATOR_DIGEST_HOURS`; nothing posted when nothing changed; no model call. |
 | `wiring.py` | 83 | Builds the per-session hook for `run_server.py` (or None when off). |
 
 ## `models.py`
