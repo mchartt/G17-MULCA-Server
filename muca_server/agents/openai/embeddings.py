@@ -27,10 +27,20 @@ class OpenAIEmbedder:
         self._model = model
         self._usage_tracker = usage_tracker
 
+    @property
+    def model(self) -> str:
+        return self._model
+
     async def embed(self, text: str) -> list[float]:
+        return (await self._embed(text))[0]
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return await self._embed(texts)
+
+    async def _embed(self, input_text: str | list[str]) -> list[list[float]]:
         response = await self._client.embeddings.create(
             model=self._model,
-            input=text,
+            input=input_text,
         )
         if getattr(response, "usage", None) is not None:
             record_cost(
@@ -39,4 +49,4 @@ class OpenAIEmbedder:
                 (response.usage.prompt_tokens, 0, 0, 0, 0, 0),
                 tracker=self._usage_tracker,
             )
-        return response.data[0].embedding
+        return [item.embedding for item in sorted(response.data, key=lambda item: getattr(item, "index", 0))]
