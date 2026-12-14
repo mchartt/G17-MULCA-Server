@@ -301,6 +301,32 @@ async def test_other_strategies_keep_the_lab_path():
     assert len(port.instructions) == 1 and "Focus." in port.instructions[0]
 
 
+async def test_cadence_never_speaks_in_a_group_call():
+    # Decided 1/12: in a voice call Cadence listens and makes cards; it never
+    # answers aloud, even when called by name or with its wake phrase.
+    policy, port = coordinator_policy()
+    bridge = FakeBridge(Verdict.NOT_MINE)
+    policy.set_proactive_bridge(bridge)
+    await policy.start(port)
+    spoken = Utterance(speaker_id=1, speaker_name="Ada", content="Cadence, what is left?", timestamp_ms=0, modality="audio")
+    assert await policy.on_utterance(spoken) is True  # judged, for cards
+    await policy.on_intervention_signal(object(), InterventionSignal(strategy_id="maintain_focus", prompt_fragment="x"))
+    assert port.instructions == [] and port.no_reply_count == 1
+
+    woken = Utterance(
+        speaker_id=1, speaker_name="Ada", content="Cadence", timestamp_ms=1, modality="audio", is_wake_phrase=True
+    )
+    assert await policy.on_utterance(woken) is True
+    assert port.instructions == []
+
+
+async def test_a_typed_turn_still_gets_its_answer_with_the_coordinator_on():
+    policy, port = coordinator_policy()
+    policy.set_proactive_bridge(FakeBridge(Verdict.NOT_MINE))
+    await judged(policy, port, "maintain_focus")
+    assert len(port.instructions) == 1
+
+
 async def test_without_a_bridge_the_policy_is_unchanged():
     policy, port = coordinator_policy()
     await judged(policy, port, CS2)

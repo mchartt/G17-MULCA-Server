@@ -124,10 +124,20 @@ def kickoff_on_web() -> str:
     url = (os.environ.get("CADENCE_WEB_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").rstrip("/")
     where = f"in the web app ({url})" if url else "in the web app"
     return (
-        f"A project starts {where}: create it there, then write `/coordinator link` with its invite code here. "
-        "If your group already has one, link it the same way. "
-        "To be the same member here as on the web, write `/coordinator me` with your personal code."
+        f"A project starts {where}: create it there, then paste its invite link here "
+        "(Invite in the space, the link ending in /join/CODE). "
+        "If your group already has a space, paste its link the same way. "
+        "To be the same member here as on the web, connect Discord or Slack in your web profile."
     )
+
+
+def not_linked_yet() -> str:
+    """
+    What Cadence answers in a Discord or Slack channel that holds no project
+    yet (14/12). Before, the model answered from an empty plan and said the
+    project was "to be set up", as if the group's web space did not exist.
+    """
+    return "This channel is not linked to your group's space yet. " + kickoff_on_web()
 
 
 WELCOME_DELAY_SECONDS = 12.0  # after the member's first message: Cadence's answer to it comes first
@@ -514,12 +524,21 @@ class CoordinatorRouter:
                 await self._on_profile(message)
             elif message.command == "kickoff":
                 await self._start_kickoff(message)
+            elif message.command in ("planning", "checkin", "task", "milestone", "why", "ask") and await self._empty_channel():
+                # Nothing to plan or answer from: say how to link, no model call.
+                # A "maybe" (the name mid-sentence) stays silent.
+                maybe = message.command == "ask" and message.args.get("maybe") is True
+                await self._notice(True, "" if maybe else not_linked_yet(), request_id)
             elif message.command in ("planning", "checkin", "task", "milestone", "why", "ask"):
                 maybe = message.command == "ask" and message.args.get("maybe") is True
-                if message.command == "ask" and not maybe:
-                    # A sure call never goes on as user_text, so the group's other
-                    # channels get their copy here (args.said: the message as
-                    # written). A "maybe" also goes on as user_text, which mirrors it.
+                if message.command == "ask" and message.args.get("chat") is not True:
+                    # Only a follow-up also goes on as user_text (the client sets
+                    # args.chat), which mirrors it. Every other ask, sure or
+                    # "maybe" ("I think Cadence is right", the name mid-sentence),
+                    # gets its copy for the group's other channels here
+                    # (args.said: the message as written). Until 14/12 a "maybe"
+                    # was assumed to come as user_text too, so a line naming
+                    # Cadence mid-sentence never reached the other channels.
                     said = str(message.args.get("said") or message.args.get("question") or "")
                     try:
                         await self._mirror(SimpleNamespace(speaker=message.member_id, speaker_name="", text=said))
@@ -831,6 +850,14 @@ class CoordinatorRouter:
             cid = self._conversation.conversation_id
             self._home_id = self._links.home(cid) if self._links is not None else cid
         return self._home_id
+
+    async def _empty_channel(self) -> bool:
+        """A Discord or Slack channel not linked to a web space, with no project of its own."""
+        here = self._conversation.conversation_id
+        if not here.startswith(LINKABLE) or self._home() != here:
+            return False
+        state = await self._store_now().load_state()
+        return state.charter is None and not state.tasks and not state.milestones and not state.decisions
 
     def _join_live(self) -> None:
         if self._live is not None:

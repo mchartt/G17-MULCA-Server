@@ -504,6 +504,13 @@ class CoalaPolicy:
         self._pending_utterance = utterance
         self._turn_done.clear()
 
+        if self._never_speaks(utterance):
+            # A group voice call with the coordinator on: the turn is judged
+            # for cards only (a decision or a task said aloud), never answered
+            # aloud, wake phrase or not (decided 1/12: Cadence listens, it
+            # never speaks in a call).
+            return True
+
         if utterance.is_wake_phrase and utterance.judge_wake_question:
             # "transcribe"/"toggle" only (see judge_wake_question's own
             # comment on Utterance). Found live: "MULCA, could you look up
@@ -727,6 +734,14 @@ class CoalaPolicy:
                     prompt_fragment=f"coordinator {verdict}: {strategy_id}",
                 )
                 return
+
+        if self._pending_utterance is not None and self._never_speaks(self._pending_utterance):
+            # Whatever the judge chose (respond_when_addressed, remember...),
+            # nothing is said in a group call; cards were handled above.
+            if strategy_id is not None:
+                logger.info("%s vetoed %r: Cadence never speaks in a group call", wm.conversation_id, strategy_id)
+            await self._finish_turn(path="none", strategy_id=None, prompt_fragment="coordinator: silent in a call")
+            return
 
         # "toggle"/"transcribe" guarantee: not a request the model might
         # ignore, same as the vetoes above -- "do nothing" is not a real
@@ -1080,6 +1095,10 @@ class CoalaPolicy:
             parts.append(f"Recent messages, verbatim:\n{wm.transcript()}")
 
         return "\n\n".join(parts)
+
+    def _never_speaks(self, utterance: Utterance) -> bool:
+        """A spoken turn in a group conversation while the coordinator is on: never answered aloud."""
+        return self._proactive is not None and utterance.modality == "audio" and not self._is_private()
 
     def _is_private(self) -> bool:
         return self._port is not None and self._port.is_private
