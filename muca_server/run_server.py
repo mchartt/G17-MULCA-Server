@@ -28,7 +28,9 @@ from .agents.openai import (
     OpenAIEmbedder,
     OpenAIWebSearcher,
 )
-from .agents.openai.client_config import build_openai_client
+from .agents.openai.client_config import build_openai_client, uses_azure
+from .agents.openai.embeddings import EMBEDDING_MODEL
+from .agents.openai.web_search import DEFAULT_WEB_SEARCH_MODEL
 from .agents.openai.day_summarizer import DAILY_SUMMARY_MODEL
 from .agents.openai.main_agent import SUMMARY_MODEL
 from .agents.openai.model_settings import ModelSettings
@@ -273,10 +275,19 @@ def build_app():
     # Shared across every conversation's store: one client, same as the
     # main/summarizer agents reuse, not a new one per channel.
     embedder = OpenAIEmbedder(client, usage_tracker=usage_tracker)
+    embedding_model = os.environ.get("MUCA_EMBEDDING_MODEL", "").strip() or EMBEDDING_MODEL
+    versioned_embedder = (
+        OpenAIEmbedder(client, model=embedding_model, usage_tracker=usage_tracker)
+        if embedding_model != EMBEDDING_MODEL else None
+    )
+    logger.info("Episodic search embeddings: %s", embedding_model)
 
     def store_factory(conversation_id: str):
         path = db_path_for(conversation_id, base_dir=db_dir)
-        return SqliteEpisodicStore(path, embedder=embedder), SqliteSnapshotStore(path)
+        store = SqliteEpisodicStore(
+            path, embedder=embedder, versioned_embedder=versioned_embedder,
+        )
+        return store, SqliteSnapshotStore(path)
 
     # Long-term memory (docs/MEMORY_DESIGN.md): without it, nothing is
     # summarized and the agents only ever know today. The once-a-day
@@ -289,7 +300,14 @@ def build_app():
         model=os.environ.get("MUCA_SUMMARY_MODEL") or SUMMARY_MODEL,
         usage_tracker=usage_tracker,
     )
-    web_searcher = OpenAIWebSearcher(client, usage_tracker=usage_tracker)
+    web_search_model = os.environ.get("MUCA_WEB_SEARCH_MODEL", "").strip()
+    if not web_search_model and not uses_azure():
+        web_search_model = DEFAULT_WEB_SEARCH_MODEL
+    web_searcher = (
+        OpenAIWebSearcher(client, model=web_search_model, usage_tracker=usage_tracker)
+        if web_search_model else None
+    )
+    logger.info("Web search model: %s", web_search_model or "disabled")
 
     def policy_factory(context) -> CoalaPolicy:
         return CoalaPolicy(
