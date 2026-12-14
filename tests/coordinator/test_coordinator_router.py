@@ -224,8 +224,31 @@ async def test_a_kickoff_in_a_channel_with_no_project_sends_the_group_to_the_web
         await router.wait_for_background()
         notice = out.get_nowait()
         assert not notice.ok and notice.text == kickoff_on_web()
-        assert "/coordinator link" in notice.text and "/coordinator me" in notice.text
+        assert "invite link" in notice.text and "/join/" in notice.text  # linking is pasting the link (1/12)
         assert client.calls == [] and (await store.load_state()).charter is None  # no model call, nothing saved
+
+
+async def test_a_question_in_a_channel_with_no_project_says_how_to_link(store):
+    """
+    1/12 live test: Cadence, added to a Slack channel not linked yet, answered
+    from an empty plan that the project was "to be set up", while the group's
+    web space was full. Now it says to paste the space's link; no model call.
+    A line only naming Cadence ("maybe") stays silent.
+    """
+    from muca_server.cognition.coordination.router import not_linked_yet
+
+    for cid in ("channel:7", "slack:C7"):
+        client = FakeChatClient(GOOD_CHARTER)
+        out: asyncio.Queue = asyncio.Queue()
+        router = CoordinatorRouter(FakeConversation(conversation_id=cid), out, store_for=lambda _: store,
+                                   writer=ProposalWriter(client), proposal_ttl_seconds=3600)
+        await router.route_coordinator(command("ask", question="Cadence, what is left to do?"))
+        notice = out.get_nowait()
+        assert notice.ok and notice.text == not_linked_yet() and "not linked" in notice.text
+        await router.route_coordinator(command("ask", question="I think Cadence is right", maybe=True))
+        notice = out.get_nowait()
+        assert notice.ok and notice.text == ""
+        assert client.calls == []
 
 
 def test_the_kickoff_notice_names_the_web_app_when_the_server_knows_its_address(monkeypatch):

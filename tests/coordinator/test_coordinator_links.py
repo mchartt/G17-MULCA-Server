@@ -676,3 +676,25 @@ async def test_a_personal_code_still_wins_in_its_own_channel(tmp_path):
     await discord.route_coordinator(command("me", 9001, code=code))
     assert (await _notices(discord_q))[0].ok
     assert discord._as_web(9001) == 100_000_001
+
+
+async def test_a_message_naming_cadence_mid_sentence_reaches_the_other_channels(tmp_path):
+    # 1/12 live test: "I think Cadence is right" on Slack (an ask "maybe", never
+    # sent on as user_text) never showed up on Discord or the web; only
+    # Cadence's answer did. Every ask the client does not also send as chat
+    # (args.chat) is mirrored once, sure or maybe.
+    group = Group(tmp_path)
+    web, web_q = await open_web_space(group)
+    discord, discord_q = group.router(DISCORD, DISCORD_ROSTER)
+    await discord.route_coordinator(command("link", 9001, code="AB12CD"))
+    await drain(discord_q)
+    await drain(web_q)
+
+    line = "I think Cadence is right about the slides"
+    await discord.route_coordinator(command("ask", 9001, question=line, said=line, maybe=True))
+    copies = [m for m in await drain(web_q) if isinstance(m, CoordinatorMirrorMessage)]
+    assert [(c.channel, c.text) for c in copies] == [("discord", line)]
+
+    # A follow-up also goes on as user_text, which mirrors it: no second copy here.
+    await discord.route_coordinator(command("ask", 9001, question="ok", said="ok", maybe=True, chat=True))
+    assert not [m for m in await drain(web_q) if isinstance(m, CoordinatorMirrorMessage)]

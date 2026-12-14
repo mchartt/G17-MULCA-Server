@@ -75,6 +75,9 @@ class CoordinatorCommandMessage(CoordinatorIncomingMessage):
     # time; what the member missed in the group's other channels).
     # ask (additive): args.question, any question about the saved tasks,
     # milestones and decisions; answered with a notice that names its sources.
+    # args.said = the message as written; args.maybe = true lets it stay
+    # silent; args.chat = true when the client also sends the same message as
+    # user_text (a follow-up), so the server does not mirror it twice.
     # language (additive): args.language "en" | "it" | "" (follow the chat):
     # the language of everything the coordinator writes for this group.
     # task (additive): besides args.status, a member may set args.owner (a

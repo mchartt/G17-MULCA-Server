@@ -256,8 +256,8 @@ class ProactiveBridge:
         True in a group conversation, typed or spoken (R12). Spoken too since
         27/11: a Discord voice call listened to in "ambient" mode, so that
         Cadence can turn what is said into cards, must not hear the lab's
-        unsolicited strategies speak up either; Cadence answers aloud only
-        when addressed (the solicited strategies, NOT_MINE for a spoken turn).
+        unsolicited strategies speak up either. Since 14/12 nothing is said
+        aloud at all in a group call (policy._never_speaks).
         """
         return not (self._conversation.is_private or self._conversation.is_ephemeral)
 
