@@ -186,6 +186,8 @@ def _same_page(url: str) -> str:
 _MARK = re.compile(r"\[(\d+)\]")
 _LINK = re.compile(r"\[([^\]]+)\]\((?:https?://)[^)]*\)")
 _BARE_URL = re.compile(r"https?://\S+")
+# "[1] (w3.org)": the search tool adds the site by itself after a citation; the source line already says it.
+_SITE_AFTER_MARK = re.compile(r"(?<=\])\s*\((?:[\w-]+\.)+[a-z]{2,}\)", re.IGNORECASE)
 
 
 def check_findings(found: Findings) -> tuple[str, tuple[WebSource, ...]]:
@@ -196,6 +198,7 @@ def check_findings(found: Findings) -> tuple[str, tuple[WebSource, ...]]:
     if found.searches < 1:
         raise Unverified("no search ran")
     text = _BARE_URL.sub("", _LINK.sub(r"\1", str(found.verdict.get("answer") or ""))).strip()
+    text = _SITE_AFTER_MARK.sub("", text)
     if not text:
         raise Unverified("empty answer")
     listed = found.verdict.get("sources") or []

@@ -513,3 +513,12 @@ async def test_the_provider_reads_what_the_tool_did():
     assert result.tokens == (1000, 100) and result.cost_usd > 0
     assert sent["tool_choice"] == "required" and sent["max_tool_calls"] == 3 and sent["store"] is False
     assert sent["reasoning"] == {"effort": "low"} and "2026-12-21" in sent["instructions"]
+
+
+def test_the_site_the_tool_adds_after_a_mark_is_dropped_and_other_brackets_stay() -> None:
+    found = Findings(
+        {"answer": "At least 24 px. [1] (w3.org) Level AA (2.5.8). [1]", "sources": [{"url": "https://w3.org/a", "title": "WCAG", "date": ""}]},
+        1,
+        frozenset({"https://w3.org/a"}),
+    )
+    assert check_findings(found)[0] == "At least 24 px. [1] Level AA (2.5.8). [1]"
