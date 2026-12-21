@@ -169,6 +169,7 @@ MAIN_TOKEN_LIMIT = 24_000
 # 2026-10-07).
 PRICES_PER_MILLION = {
     "gpt-realtime": (4.0, 0.4, 32.0, 0.4, 16.0, 64.0),
+    "gpt-realtime-2.1": (4.0, 0.4, 32.0, 0.4, 24.0, 64.0),  # read 21 Dec 2026
     "gpt-realtime-2.1-mini": (0.6, 0.06, 10.0, 0.3, 2.4, 20.0),
     TRANSCRIPTION_MODEL: (2.5, 0.0, 2.5, 0.0, 10.0, 0.0),
     SUMMARY_MODEL: (2.5, 1.25, 0.0, 0.0, 10.0, 0.0),
@@ -178,6 +179,7 @@ PRICES_PER_MILLION = {
     # OpenAI list prices, read 15 Nov 2026; Azure Global Standard prices
     # are assumed equal (NOT VERIFIED: check Cost Management).
     "gpt-6.1-sol": (2.0, 0.10, 0.0, 0.0, 10.0, 0.0),
+    "gpt-6.2-sol": (2.0, 0.10, 0.0, 0.0, 10.0, 0.0),  # same list price, read 21 Dec 2026
     "gpt-6-luna": (0.10, 0.01, 0.0, 0.0, 0.50, 0.0),
     "text-embedding-3-small": (0.02, 0.0, 0.0, 0.0, 0.0, 0.0),
     # web_search.py's default model -- content tokens only; the tool's own
