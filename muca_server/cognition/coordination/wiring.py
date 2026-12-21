@@ -13,6 +13,7 @@ and so tests can build the same factory with a fake client.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
@@ -23,7 +24,7 @@ from .proactive_writer import ProactiveWriter
 from .router import CoordinatorRouter
 from .settings import CoordinatorSettings
 from .store import CoordinationStore
-from .web_research import Budget, COMPLEX, ORDINARY, SearchProvider, WebResearcher
+from .web_research import COMPLEX, ORDINARY, SearchProvider, WebResearcher
 from .writer import ProposalWriter
 
 
@@ -63,8 +64,8 @@ def build_coordinator_factory(
             or OpenAIResearchProvider(
                 client, model=settings.research_model, effort=settings.research_effort, usage_tracker=usage_tracker
             ),
-            ordinary=Budget(settings.research_rounds, ORDINARY.seconds),
-            complex_=Budget(settings.research_complex_rounds, COMPLEX.seconds),
+            ordinary=replace(ORDINARY, rounds=settings.research_rounds),
+            complex_=replace(COMPLEX, rounds=settings.research_complex_rounds),
         )
 
     def store_for(conversation_id: str) -> CoordinationStore:

@@ -47,7 +47,8 @@ MAX_RESEARCH_QUESTION = 300
 MAX_ANSWER = 800
 MAX_SOURCES = 3
 MAX_SOURCE_TITLE = 70
-MAX_URL = 200  # with these, the longest answer stays under Discord's 2,000 characters
+MAX_URL = 320  # an official gazette's address takes 240
+MAX_URLS = 700  # all of them: with these, the longest answer stays under Discord's 2,000 characters
 # A question sharing this many words in a row with the project's own texts is
 # quoting them, not asking about the world.
 COPIED_WORDS = 8
@@ -60,13 +61,14 @@ class Budget:
     rounds: int
     seconds: float
     calls_per_round: int = 3
+    refine_until: float = float("inf")  # seconds after which no further round starts
 
 
-# A group waits in a chat: the clock ends a search well before the rounds do. What
-# was verified by then is said, with what is missing (measured 21/12: rounds 3-5
-# took up to a minute and never completed an answer).
-ORDINARY = Budget(rounds=3, seconds=25)
-COMPLEX = Budget(rounds=5, seconds=40)
+# A group waits in a chat. A round that started may finish, but no new one
+# starts after `refine_until`: what was verified by then is said, with what is
+# missing (measured 21/12: rounds 3-5 took up to a minute and completed no answer).
+ORDINARY = Budget(rounds=3, seconds=40, refine_until=15)
+COMPLEX = Budget(rounds=5, seconds=60, refine_until=30)
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,7 +193,7 @@ _MARK = re.compile(r"\[(\d+)\]")
 _LINK = re.compile(r"\[([^\]]+)\]\((?:https?://)[^)]*\)")
 _BARE_URL = re.compile(r"https?://\S+")
 # "[1] (w3.org)": the search tool adds the site by itself after a citation; the source line already says it.
-_SITE_AFTER_MARK = re.compile(r"(?<=\])\s*\((?:[\w-]+\.)+[a-z]{2,}\)", re.IGNORECASE)
+_SITE_AFTER_MARK = re.compile(r"(?<=\])([.,;:]?)\s*\((?:[\w-]+\.)+[a-z]{2,}\)", re.IGNORECASE)
 
 
 def check_findings(found: Findings) -> tuple[str, tuple[WebSource, ...]]:
@@ -202,7 +204,7 @@ def check_findings(found: Findings) -> tuple[str, tuple[WebSource, ...]]:
     if found.searches < 1:
         raise Unverified("no search ran")
     text = _BARE_URL.sub("", _LINK.sub(r"\1", str(found.verdict.get("answer") or ""))).strip()
-    text = _SITE_AFTER_MARK.sub("", text)
+    text = _SITE_AFTER_MARK.sub(r"\1", text)
     if not text:
         raise Unverified("empty answer")
     listed = found.verdict.get("sources") or []
@@ -222,13 +224,17 @@ def check_findings(found: Findings) -> tuple[str, tuple[WebSource, ...]]:
     for number in order:
         item = listed[number - 1]
         url = clean_url(str(item.get("url") or ""))
-        if not url or len(url) > MAX_URL or _same_page(url) not in read:
+        if not url or _same_page(url) not in read:
             raise Unverified("a cited page was not returned by the search")
+        if len(url) > MAX_URL:
+            raise Unverified("the address of a cited page is too long: cite another page")
         host = (urlsplit(url).hostname or "").removeprefix("www.")
         title = " ".join(str(item.get("title") or "").replace("**", "").split()) or host
         sources.append(WebSource(url, title[:MAX_SOURCE_TITLE], str(item.get("date") or "").strip()[:20]))
     if len(text) > MAX_ANSWER:
         raise Unverified("answer too long")
+    if sum(len(s.url) for s in sources) > MAX_URLS:
+        raise Unverified("too many long addresses: cite fewer pages")
     text = _MARK.sub(lambda m: f"[{order.index(int(m.group(1))) + 1}]", text)
     return text, tuple(sources)
 
@@ -269,7 +275,7 @@ class WebResearcher:
 
         while len(questions) < budget.rounds:
             left = budget.seconds - (self._clock() - started)
-            if left <= 1:
+            if left <= 1 or (questions and budget.seconds - left > budget.refine_until):
                 break
             questions.append(asked)
             try:
@@ -314,6 +320,10 @@ class WebResearcher:
 # ----------------------------------------------------------------------
 
 
+# The answer already says what it could not confirm: once is enough.
+_SAYS_MISSING = re.compile(r"\b(?:could(?: not|n[’']t) (?:confirm|verify|find)|non ho (?:potuto|trovato))\b", re.IGNORECASE)
+
+
 def is_italian(language: str) -> bool:
     """A language as the models name it in English ("Italian")."""
     return language.strip().lower().startswith(("ital", "it-")) or language.strip().lower() == "it"
@@ -335,7 +345,7 @@ def research_text(found: Research, *, it: bool) -> str:
             if it else "I searched the web but found no source reliable enough to answer."
         )
     lines = [found.text]
-    if found.outcome is Outcome.PARTIAL and found.missing:
+    if found.outcome is Outcome.PARTIAL and found.missing and not _SAYS_MISSING.search(found.text):
         lines.append(f"{'Non ho trovato conferma su' if it else 'I could not confirm'}: {found.missing.rstrip('.')}.")
     lines.append("Fonti web:" if it else "Web sources:")
     for n, source in enumerate(found.sources, start=1):

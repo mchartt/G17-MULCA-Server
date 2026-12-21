@@ -552,3 +552,19 @@ Evidence and runs: `CONVERSATION_EVAL.md`.
   21/12; Azure price assumed equal, NOT VERIFIED). Priced in
   `PRICES_PER_MILLION`, so the spending limits see it.
 - **Not verified:** the live conversation corpora were run on gpt-6.1-sol only.
+
+## 2026-12-21 · Cadence looks things up on the web by itself
+
+- **Decision (Adolf Fitness):** when an answer needs a fact from outside the
+  project, Cadence searches without being told (`ask` path), and steps in on
+  its own when the group is stuck on such a fact (CS8 `open_fact.py`). On with
+  `MUCA_COORDINATOR_WEB_RESEARCH=true`; off by default.
+- **In code, not in the prompt:** only one checked question leaves the server
+  (no names, contacts, keys or project passages); a page the search did not
+  return cannot be cited; at most 3 rounds and 40 s, none starting after 15 s (5, 60 and 30 for a
+  comparison); a search never changes the plan; "don't search" always wins.
+- **Reasoning effort stays medium:** `low` was tried and gave Figma's yearly
+  price as the monthly one. A slower right answer beats a quick wrong one.
+- **Privacy:** on Azure the question goes through Bing and may leave the Azure
+  compliance boundary (Microsoft's notice).
+- **Measured:** `WEB_RESEARCH_EVAL.md`.

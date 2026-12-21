@@ -91,7 +91,7 @@ def price(model: str, tokens: tuple[int, int], searches: int = 0) -> float:
 class Pace:
     """Keeps the tokens of the last minute under the deployment's limit."""
 
-    def __init__(self, per_minute: int = 70_000) -> None:
+    def __init__(self, per_minute: int = 95_000) -> None:
         self._limit, self._spent, self._lock = per_minute, [], asyncio.Lock()
 
     async def room(self, expected: int) -> None:
@@ -269,7 +269,7 @@ async def grade(client, grader: str, scenario: Scenario, row: dict) -> dict:
     extra = ("The pages are made up for this test: do not look for them.\nPages: " + json.dumps(scenario.pages, ensure_ascii=False)
              if scenario.fault else "")
     response = await client.responses.create(
-        model=grader, instructions=GRADER_SYSTEM, text={"format": GRADE}, store=False, timeout=120,
+        model=grader, instructions=GRADER_SYSTEM, text={"format": GRADE}, store=False, timeout=120, max_output_tokens=6_000,
         **({} if scenario.fault else {"tools": [{"type": "web_search"}], "max_tool_calls": 2}),
         input=f"<chat>\n{asked}\n</chat>\n<expected>\n{scenario.expect}\nTo avoid: {scenario.avoid}\n</expected>\n{extra}\n"
               f"{f'A web search ran and ended: {row['outcome']}.' if row['searched'] else 'No web search ran.'}\n"
@@ -416,7 +416,7 @@ async def benchmark(args) -> None:
                 if spent >= args.max_usd:
                     skipped += 1
                     return
-                await writing.room(4_000 if args.decide_only or not scenario.search else 25_000)
+                await writing.room(4_000 if args.decide_only or not scenario.search or scenario.fault else 45_000)  # what Azure sets aside for one
                 row = await run_one(client, model, scenario, run, args.decide_only)
                 spent += price(model, row["tokens"]) + row.get("cost_usd", 0.0)
                 if args.grader and row["text"]:

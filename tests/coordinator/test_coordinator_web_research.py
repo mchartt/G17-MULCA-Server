@@ -140,6 +140,19 @@ async def test_an_answer_the_checks_refuse_is_asked_for_again_once():
     assert result.outcome is Outcome.NOT_FOUND and len(search.calls) == 2
 
 
+async def test_no_new_round_starts_late_and_the_verified_part_is_said():
+    clock = iter([0.0, 0.0, 16.0, 16.0, 16.0])
+    result, search = await run(
+        found(enough=False, missing="the price", next_question="q2"), found(), clock=lambda: next(clock), ordinary=Budget(3, 40, refine_until=15)
+    )
+    assert len(search.calls) == 1 and result.outcome is Outcome.PARTIAL
+
+
+async def test_what_is_missing_is_said_once():
+    result, _ = await run(found("Three files [1]. I couldn't confirm the price.", enough=False, missing="the price"))
+    assert research_text(result, it=False).count("confirm") == 1
+
+
 async def test_nothing_reliable_is_said_as_such():
     result, _ = await run(found("", ()))
     assert result.outcome is Outcome.NOT_FOUND
@@ -525,8 +538,8 @@ async def test_the_provider_reads_what_the_tool_did():
 
 def test_the_site_the_tool_adds_after_a_mark_is_dropped_and_other_brackets_stay() -> None:
     found = Findings(
-        {"answer": "At least 24 px. [1] (w3.org) Level AA (2.5.8). [1]", "sources": [{"url": "https://w3.org/a", "title": "WCAG", "date": ""}]},
+        {"answer": "At least 24 px [1]. (w3.org) Level AA (2.5.8). [1] (w3.org)", "sources": [{"url": "https://w3.org/a", "title": "WCAG", "date": ""}]},
         1,
         frozenset({"https://w3.org/a"}),
     )
-    assert check_findings(found)[0] == "At least 24 px. [1] Level AA (2.5.8). [1]"
+    assert check_findings(found)[0] == "At least 24 px [1]. Level AA (2.5.8). [1]"
