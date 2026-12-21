@@ -54,6 +54,7 @@ from pydantic import ValidationError
 from ...protocol.coordinator import (
     CoordinatorCommandMessage,
     CoordinatorMirrorMessage,
+    CoordinatorActivityMessage,
     CoordinatorNoticeMessage,
     CoordinatorProposalMessage,
     CoordinatorStateMessage,
@@ -79,6 +80,7 @@ from .models import (
 )
 from .opener import PlanOpener, is_question
 from .plan_commands import PlanCommands, asked_rationale
+from .open_fact import OpenFactWriter
 from .plan_writer import PlanWriter, plan_lines
 from .plan_writes import topic_key
 from .progress import ProgressMonitor, timezone_from
@@ -88,6 +90,7 @@ from .wording import italian, localize
 from .proposals import ProposalService, new_id
 from .reflection import build_reflection, week_of
 from .store import CoordinationStore
+from .web_research import WebResearcher
 from .writer import LANGUAGES, MAX_RATIONALE_CHARS, ProposalWriter
 
 # How a spoken line is marked in a channel's log: "Ada (voice): ..." (see _on_voice).
@@ -161,6 +164,7 @@ class CoordinatorRouter:
         catchup: CatchUp | None = None,
         progress_checkins: bool = False,
         timezone: str = "",
+        researcher: WebResearcher | None = None,
     ) -> None:
         # Set first: __getattr__ below reads it.
         self._conversation = conversation
@@ -211,12 +215,17 @@ class CoordinatorRouter:
                 today=today,
                 # R8: no proactive card while the opener collects the group's answers.
                 listening=lambda: self.opener.listening,
+                # CS8: a fact the group is stuck on, looked up without being asked.
+                open_facts=OpenFactWriter(writer) if researcher is not None else None,
+                researcher=researcher,
+                say=self._say,
+                activity=self._activity,
             )
             if proactive_writer is not None
             else None
         )
         # M4: planning, checkin, task, why (plan_commands.py).
-        plan_writer = PlanWriter(writer)
+        plan_writer = PlanWriter(writer, research=researcher is not None)
         self._plan = PlanCommands(
             participants=self._roster,
             store=self._store_now,
@@ -231,6 +240,8 @@ class CoordinatorRouter:
             remember=self._remember if catchup is not None else None,
             answered=self._mirror_cadence,
             silent=self._ask_stayed_silent,
+            researcher=researcher,
+            activity=self._activity,
         )
         if self.proactive is not None:
             # R11: what the lab's agent would answer in the group chat, Cadence answers.
@@ -1343,6 +1354,9 @@ class CoordinatorRouter:
         await self._outbound.put(CoordinatorProposalMessage(proposal=wire))
         for peer in self._peers():
             await peer._outbound.put(CoordinatorProposalMessage(proposal=wire))
+
+    async def _activity(self, state: str, request_id: str) -> None:
+        await self._outbound.put(CoordinatorActivityMessage(state=state, request_id=request_id))
 
     async def _notice(self, ok: bool, text: str, request_id: str, proposal: dict | None = None) -> None:
         await self._outbound.put(

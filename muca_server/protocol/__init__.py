@@ -2,6 +2,7 @@ from .control import EndSession
 from .coordinator import (
     CoordinatorCommandMessage,
     CoordinatorMirrorMessage,
+    CoordinatorActivityMessage,
     CoordinatorNoticeMessage,
     CoordinatorProposalMessage,
     CoordinatorStateMessage,
@@ -48,6 +49,7 @@ from .outgoing import (
 __all__ = [
     "CoordinatorCommandMessage",
     "CoordinatorMirrorMessage",
+    "CoordinatorActivityMessage",
     "CoordinatorNoticeMessage",
     "CoordinatorProposalMessage",
     "CoordinatorStateMessage",

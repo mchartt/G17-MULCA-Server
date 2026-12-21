@@ -23,6 +23,7 @@ from .proactive_writer import ProactiveWriter
 from .router import CoordinatorRouter
 from .settings import CoordinatorSettings
 from .store import CoordinationStore
+from .web_research import Budget, COMPLEX, ORDINARY, SearchProvider, WebResearcher
 from .writer import ProposalWriter
 
 
@@ -32,8 +33,12 @@ def build_coordinator_factory(
     client: Any,
     db_dir: str,
     usage_tracker: Any = None,
+    search_provider: SearchProvider | None = None,
 ):
-    """The per-session coordinator factory, or None when the switch is off."""
+    """
+    The per-session coordinator factory, or None when the switch is off.
+    `search_provider` replaces the OpenAI one (tests, another search service).
+    """
     if not settings.enabled:
         return None
 
@@ -48,6 +53,19 @@ def build_coordinator_factory(
     )
 
     proactive_writer = ProactiveWriter(writer)
+
+    researcher = None
+    if settings.web_research:
+        from ...agents.openai.web_research import OpenAIResearchProvider
+
+        researcher = WebResearcher(
+            search_provider
+            or OpenAIResearchProvider(
+                client, model=settings.research_model, effort=settings.research_effort, usage_tracker=usage_tracker
+            ),
+            ordinary=Budget(settings.research_rounds, ORDINARY.seconds),
+            complex_=Budget(settings.research_complex_rounds, COMPLEX.seconds),
+        )
 
     def store_for(conversation_id: str) -> CoordinationStore:
         # The conversation's own SQLite file (cognition/memory/sqlite.py).
@@ -72,6 +90,7 @@ def build_coordinator_factory(
             links=links,
             live=live,
             catchup=catchup,
+            researcher=researcher,
         )
         attach_proactive(conversation, router)
         return router

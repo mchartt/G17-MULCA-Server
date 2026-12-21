@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
@@ -40,6 +40,13 @@ from .models import (
     TaskStatus,
 )
 from .ask_action import ACTION_SCHEMA, AskAction, ask_action as _ask_action
+from .web_research import (
+    CLAIMS_SEARCH,
+    MAX_RESEARCH_QUESTION,
+    asks_not_to_search,
+    asks_to_search,
+    private_reason,
+)
 from .wording import italian
 from .writer import ATTEMPTS, ProposalWriter, check_rationale
 
@@ -118,6 +125,20 @@ ASK_SCHEMA = _strict(
         },
     },
 )
+
+# Web research (web_research.py): only in the schema of a server that has it on.
+RESEARCH_FIELD = {
+    "type": "object",
+    "properties": {
+        "needed": {"type": "boolean"},
+        "question": {"type": "string"},
+        "complex": {"type": "boolean"},
+        "language": {"type": "string"},
+    },
+    "required": ["needed", "question", "complex", "language"],
+    "additionalProperties": False,
+}
+ASK_RESEARCH_SCHEMA = _strict("project_answer", {**ASK_SCHEMA["schema"]["properties"], "research": RESEARCH_FIELD})
 
 RECAP_SCHEMA = _strict(
     "catch_up_recap",
@@ -294,6 +315,40 @@ documents: the names of the documents you took a fact from. Empty lists when
 the answer rests on none of them."""
 
 
+# Added to ASK_SYSTEM when web research is on.
+RESEARCH_RULES = """
+
+Looking things up: you can search the web, and you do it on your own, without
+being asked and without asking for permission. Fill `research` and leave
+`answer` "" when a good answer needs a fact from the outside world that is not
+in <project> or <chat> and that you should not say from memory:
+- it changes over time: prices, plans and limits of a tool, versions, what a
+  product supports today, laws and rules, deadlines of public calls, events,
+  opening days, news, who holds a role, published numbers;
+- it is specific enough that you could be wrong: an exact figure, a citation,
+  a paper, a quotation, a technical limit;
+- the member asks for sources or links, or asks you to check or search.
+A member who asks "is the free plan of X enough for us?" needs a search even
+though they did not say so. When unsure whether what you know is still true,
+search.
+Do not search (research.needed = false, answer yourself) for: anything about
+this project, its plan, people, dates, decisions or documents; stable general
+knowledge (what a concept means, how a method works, how to write or organise
+something); advice, opinions and casual talk; a change of the plan; something
+<chat> already shows the answer to, with its sources; or when the member says
+not to search. Mixed question: if the outside fact is what is missing, search.
+- question: ONE standalone question in the words a stranger would use, at most
+  30 words, with every product, place and year it needs. It leaves this server:
+  never put in it a person of the group, a contact, the project's name or goal,
+  or anything private; say "a student group of 5" rather than who they are.
+- complex: true only for a comparison or a question with several parts that
+  needs several sources.
+- language: the language of the member's message, in English ("Italian").
+With needed = false: question "", complex false, language "".
+Never write in `answer` that you searched, checked or found something online,
+and never give a link or a source from memory."""
+
+
 PROGRESS_SYSTEM = COMMON + """
 
 You are Cadence, the group's coordinator. One task of their plan is close to
@@ -377,6 +432,16 @@ class WhyAnswer:
 
 
 @dataclass(frozen=True, slots=True)
+class ResearchRequest:
+    """A question for the web, already checked: nothing private in it, unless `refused` says what."""
+
+    question: str
+    complex_: bool = False
+    language: str = "English"
+    refused: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class AskAnswer:
     """An answer and the saved items and documents it rests on (it may rest on none)."""
 
@@ -387,6 +452,7 @@ class AskAnswer:
     documents: list[str] = ()
     action: AskAction | None = None
     progress: tuple[str, str] | None = None  # (task_id, status) for CS6, checked
+    research: ResearchRequest | None = None  # the answer needs the web: `answer` is then ""
 
     @property
     def found(self) -> bool:
@@ -394,8 +460,9 @@ class AskAnswer:
 
 
 class PlanWriter:
-    def __init__(self, writer: ProposalWriter) -> None:
+    def __init__(self, writer: ProposalWriter, *, research: bool = False) -> None:
         self._writer = writer
+        self._research = research  # web research is on: ask may answer with a ResearchRequest
 
     async def draft_plan(
         self, tasks_text: str, *, members: dict[int, str], state: ProjectState, today: date
@@ -522,7 +589,19 @@ class PlanWriter:
                 raise ValueError(f"unknown {what} id")
             return [known[i] for i in unique]
 
+        refusals = 0
+
         def check(data: dict) -> AskAnswer:
+            nonlocal refusals
+            wanted = self._wanted_research(data.get("research") or {}, question, maybe)
+            if wanted is not None:
+                reason = private_reason(
+                    wanted.question, members=members.values(), state=state, documents=[text for _, text in documents]
+                )
+                if reason and not refusals:
+                    refusals += 1
+                    raise ValueError(f"the question for the web holds {reason}")  # one more try, then refused
+                return AskAnswer("", [], [], [], research=replace(wanted, refused=reason))
             used = list(dict.fromkeys(str(n) for n in data["documents"]))
             if any(n not in names for n in used):
                 raise ValueError("unknown document")
@@ -538,6 +617,8 @@ class PlanWriter:
             if (state.tasks or state.charter) and NO_ACCESS.search(found.answer):
                 # 20/11 screenshot: "I have no access beyond the chat" while the plan was right there.
                 raise ValueError("claims no access to a project it was given")
+            if CLAIMS_SEARCH.search(found.answer) and not any(SEARCHED_BEFORE.search(line) for line in chat):
+                raise ValueError("claims a web search that did not run")
             progress = data.get("progress") or {}
             status, progress_task = progress.get("status") or "none", progress.get("task_id")
             if status != "none" and progress_task not in tasks:
@@ -552,7 +633,25 @@ class PlanWriter:
                 found.answer, found.tasks, found.milestones, found.decisions, found.documents, action, progress_pair
             )
 
+        if self._research:
+            return await self._run("ask", ASK_SYSTEM + RESEARCH_RULES, user, ASK_RESEARCH_SCHEMA, check)
         return await self._run("ask", ASK_SYSTEM, user, ASK_SCHEMA, check)
+
+    def _wanted_research(self, field: dict, message: str, maybe: bool) -> ResearchRequest | None:
+        """
+        Whether this answer goes to the web. The model decides, except when the
+        member said it: "don't search" always wins, and a clear "search the web
+        for..." is always searched, with the member's own words if need be.
+        """
+        if not self._research or asks_not_to_search(message):
+            return None
+        question = " ".join(str(field.get("question") or "").split())[:MAX_RESEARCH_QUESTION]
+        language = str(field.get("language") or "").strip()[:30]
+        if field.get("needed") is True and question:
+            return ResearchRequest(question, field.get("complex") is True, language or "English")
+        if asks_to_search(message) and not maybe:
+            return ResearchRequest(message[:MAX_RESEARCH_QUESTION], False, language or ("Italian" if italian("", message) else "English"))
+        return None
 
     async def draft_progress_question(
         self, candidate: Any, *, members: dict[int, str], state: ProjectState, chat: list[str], now: float, tz: Any
@@ -729,6 +828,8 @@ COURTESY_ONLY = re.compile(
     re.IGNORECASE,
 )
 CHAT_LINES = 30
+# A research answer already in the chat, with its [1] marks: Cadence may refer to it.
+SEARCHED_BEFORE = re.compile(r"^(?:\[\w+\] )?Cadence: .*\[\d\]")
 # An answer that says Cadence cannot see the project, while it was given it.
 NO_ACCESS = re.compile(
     r"(non ho accesso|non posso (vedere|accedere)|non vedo (lo stato|il piano|i dati)|oltre (a |al(la)? )?(questa )?chat|"

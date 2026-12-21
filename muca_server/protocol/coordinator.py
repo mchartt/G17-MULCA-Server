@@ -159,6 +159,19 @@ class CoordinatorNoticeMessage(OutgoingMessage):
     reflection: dict[str, Any] | None = None
 
 
+class CoordinatorActivityMessage(OutgoingMessage):
+    """
+    What Cadence is doing now, for the "searching the web" line. "searching" is
+    always followed by one "idle". Additive: a client that ignores it loses
+    nothing but that line.
+    """
+
+    event: Literal["coordinator_activity"] = "coordinator_activity"
+    state: Literal["searching", "idle"]
+    # The command it belongs to, "" when Cadence looks something up by itself.
+    request_id: str = Field(default="", serialization_alias="requestId")
+
+
 class CoordinatorMirrorMessage(OutgoingMessage):
     """
     Linked groups: a message a member wrote in another channel of the group

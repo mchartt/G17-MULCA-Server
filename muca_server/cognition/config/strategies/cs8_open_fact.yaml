@@ -1,0 +1,27 @@
+id: cs8_open_fact
+# Typed only: Cadence never speaks in a call, and a transcript is too rough to
+# search the web from.
+modalities: [text]
+# Group Coordinator: the group is stuck on a fact that a web page can settle.
+# Offered to the judge only when web research is on (run_server.py). Cadence
+# looks it up by itself and answers with its sources, or stays silent when it
+# finds nothing certain (cognition/coordination/proactive.py, OPEN_FACT).
+trigger_description: >
+  The project work needs a fact from the outside world that a public web page
+  can settle, and nobody in the chat has it. Fire when members say they do not
+  know, disagree, or are about to rely on a guess about it: the price or the
+  limits of a tool ("is the free plan enough for 5 people?" "no idea"), whether
+  a version, a library or an API supports something, the rules or the deadline
+  of a public call, conference or service, a legal or accessibility
+  requirement, opening days, a published number the report needs.
+  Do NOT fire for: a question about this group's own plan, tasks, owners,
+  dates, decisions or documents; a question someone already answered, or said
+  they will look up ("I'll check the docs"); opinions, tastes and choices the
+  group has to make; small talk, sport, news or curiosity with no link to the
+  project; facts everybody knows and that do not change; anything about a
+  member or another private person; a message that says not to search.
+cooldown_messages: 10
+trigger_variables: []
+prompt_template: |
+  The group needs a fact that can be checked. {prompt_fragment}
+  In one short sentence starting with your reason, say what should be checked.

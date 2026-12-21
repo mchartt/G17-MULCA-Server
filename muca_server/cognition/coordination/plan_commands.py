@@ -19,7 +19,10 @@ PlanCommands: the M4 commands of one group session, used by router.py.
               with the decisions it rests on as the source
     ask       args.question -> PlanWriter answers from the saved tasks,
               milestones and decisions, each named as the source; when none
-              of them answers, the server says so (spec: "@coordinator")
+              of them answers, the server says so (spec: "@coordinator").
+              When the answer needs a fact from outside the project, Cadence
+              looks it up on the web by itself (web_research.py), if the server
+              has web research on
 
 After tasks are added (by hand, or a confirmed plan card) the coordinator looks
 for a likely dependency in the background (`suggest_dependencies`): a CS7
@@ -64,9 +67,10 @@ from .models import (
 from .plan_writes import topic_key
 from .ask_action import AskAction
 from .ask_cards import DEPENDENCY_STRATEGY, action_draft, card_line
-from .plan_writer import AskAnswer, PlanWriter, WhyAnswer
+from .plan_writer import AskAnswer, PlanWriter, ResearchRequest, WhyAnswer
 from .proposals import ProposalService, new_id
 from .writer import MAX_RATIONALE_CHARS, check_rationale
+from .web_research import WebResearcher, is_italian, research_text
 from .wording import italian, localize, sources_label
 from .store import CoordinationStore, DependencyError
 
@@ -81,6 +85,7 @@ BUSY = "The coordinator is already working on a request for this group: its answ
 FOCUS_SECONDS = 30 * 60
 MAX_TASKS_TEXT = 4000
 MAX_QUESTION = 500
+MAX_RESEARCHES = 2  # at once per group: the others wait their turn
 NOT_SAVED = (
     "Nothing saved answers this. I can only read the plan, the milestones and the decisions the group confirmed."
 )
@@ -104,6 +109,8 @@ class PlanCommands:
         answered: Callable[[str], Awaitable[None]] | None = None,
         silent: Callable[[str], Awaitable[None]] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        researcher: WebResearcher | None = None,
+        activity: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._participants = participants
         self._store = store
@@ -130,6 +137,10 @@ class PlanCommands:
         # answers never read or draft cards from a half-updated plan.
         self._ask_lock = asyncio.Lock()
         self._asks: set[asyncio.Task] = set()
+        # Web research: the loop, and the "searching the web" line of the clients.
+        self._researcher = researcher
+        self._activity = activity
+        self._research_slots = asyncio.Semaphore(MAX_RESEARCHES)
         # The task each member was last talking about with Cadence, by task id
         # (never a title): "sono al 30%" after "Frontend Application" needs no
         # new question. Per member, in this session only, for FOCUS_SECONDS.
@@ -493,6 +504,9 @@ class PlanCommands:
                 named = answer.tasks[0].task_id
             if named is not None:
                 self._focus[message.member_id] = (named, self._clock())
+        if answer is not None and answer.research is not None and self._researcher is not None:
+            await self._start_research(answer.research, message, question, state.language, post)
+            return
         if answer is None and not maybe:
             if post is None:  # a chat message has no request to fail: silence
                 await self._unavailable(message.event, message.request_id)
@@ -557,6 +571,60 @@ class PlanCommands:
         # Last, so this request is over when the member reads the answer: a
         # follow-up typed at once is never refused as "already working" (20/11 e2e).
         await self._notice(True, text, message.request_id)
+
+    async def _start_research(
+        self, wanted: ResearchRequest, message, question: str, group_language: str, post: Callable[[str], Awaitable[None]] | None
+    ) -> None:
+        """
+        The answer is on the web. The search takes seconds, so it runs on its
+        own: this request's turn ends here, and the next message to Cadence is
+        answered meanwhile. Nothing in it can change the plan: the result is
+        a chat message.
+        """
+        if group_language in ("it", "en"):
+            wanted = replace(wanted, language="Italian" if group_language == "it" else "English")
+        if self._remember is not None and post is None:  # a late reply is already in the log
+            await self._remember(message.member_id, question, "")
+        task = asyncio.create_task(self._look_up(wanted, message, post))
+        self._asks.add(task)
+        task.add_done_callback(self._asks.discard)
+
+    async def _look_up(self, wanted: ResearchRequest, message, post: Callable[[str], Awaitable[None]] | None) -> None:
+        it = is_italian(wanted.language)
+        try:
+            if wanted.refused:
+                text = memory = (
+                    "Non cerco questa domanda sul web: conterrebbe dati privati del gruppo. Riscrivila senza nomi, contatti o testi del progetto."
+                    if it
+                    else "I won't search the web for this: the question would carry private data of the group. Ask it again without names, contacts or project texts."
+                )
+            else:
+                async with self._research_slots:
+                    await self._show("searching", message.request_id)
+                    try:
+                        found = await self._researcher.run(
+                            wanted.question, complex_=wanted.complex_, today=self._today(), language=wanted.language
+                        )
+                    finally:
+                        await self._show("idle", message.request_id)
+                text = research_text(found, it=it)
+                memory = found.text or text  # the chat's memory keeps the answer with its marks, not the links
+            if self._remember is not None:
+                await self._remember(message.member_id, "", memory)
+            if post is not None:
+                await post(text)
+                return
+            if self._answered is not None:
+                await self._answered(text)
+            await self._notice(True, text, message.request_id)
+        except Exception:
+            logger.exception("web research answer failed")
+            if post is None:
+                await self._unavailable(message.event, message.request_id)
+
+    async def _show(self, state: str, request_id: str) -> None:
+        if self._activity is not None:
+            await self._activity(state, request_id)
 
     async def _save_profile(self, member_id: int, action: AskAction, members: dict[int, str]) -> None:
         """
