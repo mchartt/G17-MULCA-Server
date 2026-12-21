@@ -28,7 +28,7 @@ from pathlib import Path
 import aiosqlite
 import numpy as np
 
-from .ports import Embedder
+from .ports import Embedder, VersionedEmbedder
 from .similarity import rank_by_similarity
 
 logger = logging.getLogger(__name__)
@@ -77,6 +77,15 @@ CREATE TABLE IF NOT EXISTS episodic_embedding (
 );
 CREATE INDEX IF NOT EXISTS idx_episodic_embedding_conversation
     ON episodic_embedding (conversation_id);
+CREATE TABLE IF NOT EXISTS episodic_embedding_by_model (
+    episodic_log_id INTEGER NOT NULL,
+    conversation_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    embedding BLOB NOT NULL,
+    PRIMARY KEY (episodic_log_id, model)
+);
+CREATE INDEX IF NOT EXISTS idx_episodic_embedding_by_model_conversation
+    ON episodic_embedding_by_model (conversation_id, model);
 
 -- Voice calls starting/ending, wake sessions starting/ending and why: for
 -- analysis only. Its own table, not rows in episodic_log, so nothing that
@@ -281,9 +290,11 @@ class SqliteEpisodicStore:
         db_path: str | Path,
         *,
         embedder: Embedder | None = None,
+        versioned_embedder: VersionedEmbedder | None = None,
     ) -> None:
         self._db_path = str(db_path)
         self._embedder = embedder
+        self._versioned_embedder = versioned_embedder
 
     async def log(self, record: EpisodicRecord) -> None:
         async with aiosqlite.connect(self._db_path) as db:
@@ -378,14 +389,73 @@ class SqliteEpisodicStore:
             )
             await db.commit()
 
+    async def _search_upgraded_index(
+        self, conversation_id: str, query: str, limit: int, embedder: VersionedEmbedder,
+    ) -> list[EpisodicRecord] | None:
+        # Keep each backfill bounded; use the complete legacy index while it runs.
+        batch_size = 64
+        async with aiosqlite.connect(self._db_path) as db:
+            await _ensure_schema(db)
+            cursor = await db.execute(
+                """
+                SELECT log.id, log.content FROM episodic_log AS log
+                LEFT JOIN episodic_embedding_by_model AS vec
+                    ON vec.episodic_log_id = log.id AND vec.model = ?
+                WHERE log.conversation_id = ? AND log.content != ''
+                    AND vec.episodic_log_id IS NULL
+                ORDER BY log.id LIMIT ?
+                """,
+                (embedder.model, conversation_id, batch_size + 1),
+            )
+            pending = await cursor.fetchall()
+
+        batch = pending[:batch_size]
+        if batch:
+            vectors = await embedder.embed_many([content for _, content in batch])
+            if len(vectors) != len(batch):
+                raise ValueError("Incomplete embedding batch")
+            async with aiosqlite.connect(self._db_path) as db:
+                await db.executemany(
+                    """
+                    INSERT OR IGNORE INTO episodic_embedding_by_model
+                        (episodic_log_id, conversation_id, model, embedding)
+                    SELECT id, conversation_id, ?, ? FROM episodic_log
+                    WHERE id = ? AND conversation_id = ?
+                    """,
+                    [(embedder.model, _pack_embedding(vector), row[0], conversation_id)
+                     for row, vector in zip(batch, vectors, strict=True)],
+                )
+                await db.commit()
+        if len(pending) > batch_size:
+            return None
+
+        return await self._search_index(conversation_id, query, limit, embedder, embedder.model)
+
     async def search_similar(
+        self, conversation_id: str, query: str, *, limit: int,
+    ) -> list[EpisodicRecord]:
+        if limit <= 0:
+            return []
+        if self._versioned_embedder is not None:
+            try:
+                results = await self._search_upgraded_index(
+                    conversation_id, query, limit, self._versioned_embedder,
+                )
+                if results is not None:
+                    return results
+            except Exception:
+                logger.warning("Versioned embedding lookup failed; using the previous index", exc_info=True)
+        return await self._search_index(conversation_id, query, limit, self._embedder)
+
+    async def _search_index(
         self,
         conversation_id: str,
         query: str,
-        *,
         limit: int,
+        embedder: Embedder | None,
+        model: str | None = None,
     ) -> list[EpisodicRecord]:
-        if self._embedder is None:
+        if embedder is None:
             raise RuntimeError(
                 "SqliteEpisodicStore has no embedder configured; "
                 "search_similar needs one"
@@ -393,19 +463,25 @@ class SqliteEpisodicStore:
 
         async with aiosqlite.connect(self._db_path) as db:
             await _ensure_schema(db)
-            cursor = await db.execute(
-                """
-                SELECT episodic_log_id, embedding FROM episodic_embedding
-                WHERE conversation_id = ?
-                """,
-                (conversation_id,),
-            )
+            if model is None:
+                cursor = await db.execute(
+                    "SELECT episodic_log_id, embedding FROM episodic_embedding WHERE conversation_id = ?",
+                    (conversation_id,),
+                )
+            else:
+                cursor = await db.execute(
+                    """
+                    SELECT episodic_log_id, embedding FROM episodic_embedding_by_model
+                    WHERE conversation_id = ? AND model = ?
+                    """,
+                    (conversation_id, model),
+                )
             rows = await cursor.fetchall()
 
         if not rows:
             return []
 
-        query_vector = await self._embedder.embed(query)
+        query_vector = await embedder.embed(query)
         candidate_ids = [row[0] for row in rows]
         candidate_vectors = [_unpack_embedding(row[1]) for row in rows]
 

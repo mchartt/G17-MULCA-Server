@@ -18,6 +18,15 @@ class Embedder(Protocol):
         ...
 
 
+class VersionedEmbedder(Embedder, Protocol):
+    @property
+    def model(self) -> str:
+        ...
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        ...
+
+
 class EpisodicStore(Protocol):
     """Interface which defines the long-term record of what happened."""
 

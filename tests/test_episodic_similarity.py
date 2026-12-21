@@ -185,3 +185,34 @@ async def test_a_failed_embedding_does_not_stop_the_turn_from_being_logged(
     await store.log(record(content="hello"))
 
     assert [r.content for r in await store.recall_recent("c1", 50)] == ["hello"]
+
+
+class VersionedFakeEmbedder(FakeEmbedder):
+    model = "text-embedding-3-large"
+
+    async def embed(self, text: str) -> list[float]:
+        return [*(await super().embed(text)), 0.0]
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return [await self.embed(text) for text in texts]
+
+
+async def test_backfill_indexes_legacy_conversation_and_survives_restart(tmp_path):
+    db_path = tmp_path / "test.db"
+    small = FakeEmbedder()
+    legacy = SqliteEpisodicStore(db_path, embedder=small)
+    await legacy.log(record(content="Ada chose coffee"))
+    await legacy.log(record(content="The project budget is ready"))
+    await legacy.log(record("c2", content="Other team's coffee choice"))
+
+    large = VersionedFakeEmbedder()
+    upgraded = SqliteEpisodicStore(db_path, embedder=small, versioned_embedder=large)
+    assert (await upgraded.search_similar("c1", "coffee", limit=1))[0].content == "Ada chose coffee"
+    assert "Other team's coffee choice" not in large.calls
+
+    restarted = SqliteEpisodicStore(db_path, embedder=small, versioned_embedder=large)
+    large.calls.clear()
+    await restarted.log(record(content="The deadline was moved"))
+    assert (await restarted.search_similar("c1", "deadline", limit=1))[0].content == "The deadline was moved"
+    assert large.calls == ["The deadline was moved", "deadline"]
+    assert (await legacy.search_similar("c1", "coffee", limit=1))[0].content == "Ada chose coffee"
