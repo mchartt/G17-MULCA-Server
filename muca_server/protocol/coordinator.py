@@ -117,6 +117,10 @@ class CoordinatorCommandMessage(CoordinatorIncomingMessage):
         # with Discord or Slack from their profile: args.account = that account's
         # member id, args.remove = true to disconnect (router._on_account).
         "account",
+        # "place" (additive, 21/12): the Discord or Slack client says what its
+        # channel is called (args.name, args.server), so the web app can list
+        # the linked channels. link carries the same two (router._name_channel).
+        "place",
     ]
     member_id: int = Field(alias="memberId")
     args: dict[str, Any] = Field(default_factory=dict)

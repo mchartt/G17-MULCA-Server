@@ -272,7 +272,7 @@ async def grade(client, grader: str, scenario: Scenario, row: dict) -> dict:
         model=grader, instructions=GRADER_SYSTEM, text={"format": GRADE}, store=False, timeout=120, max_output_tokens=6_000,
         **({} if scenario.fault else {"tools": [{"type": "web_search"}], "max_tool_calls": 2}),
         input=f"<chat>\n{asked}\n</chat>\n<expected>\n{scenario.expect}\nTo avoid: {scenario.avoid}\n</expected>\n{extra}\n"
-              f"{f'A web search ran and ended: {row['outcome']}.' if row['searched'] else 'No web search ran.'}\n"
+              f"{f'A web search ran and ended: ' + row['outcome'] + '.' if row['searched'] else 'No web search ran.'}\n"
               f"<answer>\n{row['text']}\n</answer>",
     )
     searches = sum(getattr(item, "type", "") == "web_search_call" for item in response.output)

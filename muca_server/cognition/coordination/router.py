@@ -144,6 +144,7 @@ def not_linked_yet() -> str:
     return "This channel is not linked to your group's space yet. " + kickoff_on_web()
 
 
+MAX_PLACE_CHARS = 100  # a channel's or a server's name (Discord and Slack allow at most this)
 WELCOME_DELAY_SECONDS = 12.0  # after the member's first message: Cadence's answer to it comes first
 KICKOFF_RUNNING = "A kickoff is already running for this group: its card will appear here."
 
@@ -592,6 +593,10 @@ class CoordinatorRouter:
                 await self._on_link(message)
             elif message.command == "unlink":
                 await self._on_unlink(message)
+            elif message.command == "place":
+                if self._name_channel(message):
+                    await self._send_state("")
+                await self._notice(True, "", request_id)
             elif message.command == "catchup":
                 await self._on_catchup(message)
             elif message.command == "transcript":
@@ -1010,6 +1015,7 @@ class CoordinatorRouter:
         if self._links is None:
             await self._notice(False, "Linking channels is not available on this server.", message.request_id)
             return
+        left = self._peers()  # the group it was linked to before, if any
         try:
             home = self._links.link(
                 self._conversation.conversation_id,
@@ -1019,6 +1025,7 @@ class CoordinatorRouter:
         except LinkError as exc:
             await self._notice(False, str(exc), message.request_id)
             return
+        self._name_channel(message)
         self._rehome()
         logger.info("%s linked to %s", self._conversation.conversation_id, home)
         await self._notice(
@@ -1032,6 +1039,18 @@ class CoordinatorRouter:
             message.request_id,
         )
         await self._send_state(message.request_id)
+        if left and left[0]._home() != self._home():  # moved to another space: the old one no longer lists it
+            await left[0]._send_state("")
+
+    def _name_channel(self, message: CoordinatorCommandMessage) -> bool:
+        """
+        Keep what this linked channel is called, for the web app's list of
+        linked channels. True when it changed (a new link, or a renamed channel).
+        """
+        name, server = (str(message.args.get(key) or "").strip()[:MAX_PLACE_CHARS] for key in ("name", "server"))
+        if self._links is None or not name:
+            return False
+        return self._links.rename(self._conversation.conversation_id, name, server)
 
     async def _on_me(self, message: CoordinatorCommandMessage) -> None:
         """
@@ -1131,6 +1150,7 @@ class CoordinatorRouter:
         await self._send_state(request_id)
 
     async def _on_unlink(self, message: CoordinatorCommandMessage) -> None:
+        left = self._peers()
         if self._links is None or self._links.unlink(self._conversation.conversation_id) is None:
             await self._notice(False, "This channel is not linked to a web space.", message.request_id)
             return
@@ -1141,6 +1161,8 @@ class CoordinatorRouter:
             message.request_id,
         )
         await self._send_state(message.request_id)
+        if left:  # the group this channel left no longer lists it (it reaches all of them)
+            await left[0]._send_state("")
 
     async def _on_catchup(self, message: CoordinatorCommandMessage) -> None:
         if self._catchup is None:
@@ -1379,6 +1401,8 @@ class CoordinatorRouter:
     async def _send_state(self, request_id: str) -> None:
         state = (await self._store_now().load_state()).to_wire()
         state["names"] = self._names()
+        # The Discord and Slack channels linked to this project (additive).
+        state["channels"] = self._links.channels(self._home()) if self._links is not None else []
         await self._outbound.put(CoordinatorStateMessage(state=state, request_id=request_id))
         # Linked channels follow the same state (they did not ask: no request id).
         for peer in self._peers():
