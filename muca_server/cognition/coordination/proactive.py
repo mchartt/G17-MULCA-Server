@@ -119,6 +119,12 @@ PRIORITY = {
 # The lab's strategies that answer a member with free text (R10).
 SOLICITED = frozenset({"respond_when_addressed", "remember", "provide_summary", "always_reply"})
 CLAIM_SECONDS = 120
+# R11 answers only the message just judged. Found live 21/12: in a Discord
+# call the observers judge every spoken turn, and when a turn had no transcript
+# the newest line of the history was an old typed question, so Cadence answered
+# it again in the chat, unasked, minutes later. A typed message is judged within
+# seconds of being sent.
+STALE_SECONDS = 60
 
 
 def claim_key(text: str) -> str:
@@ -276,6 +282,13 @@ class ProactiveBridge:
             or speaker == assistant_id
         ):
             return Verdict.NOT_MINE
+        at_ms = getattr(last, "timestamp_ms", None)
+        if isinstance(at_ms, (int, float)) and at_ms > 0 and self._clock() - at_ms / 1000 > STALE_SECONDS:
+            logger.info(
+                "%s coordinator vetoed %s: R11 the newest message is %.0f s old, not the turn just judged",
+                conversation_id, strategy_id, self._clock() - at_ms / 1000,
+            )
+            return Verdict.VETOED
         try:
             taken = self._answer(speaker, text)
         except Exception:  # the lab's path stays the fallback: the member still gets an answer

@@ -40,8 +40,9 @@ from .models import (
     TaskStatus,
 )
 from .ask_action import ACTION_SCHEMA, AskAction, ask_action as _ask_action
+from .attached_files import FILES_SYSTEM, MAX_MORE_ACTIONS, NO_WORDS, AttachedFile, files_block, files_schema, with_pictures
 from .wording import italian
-from .writer import ATTEMPTS, ProposalWriter, check_rationale
+from .writer import ATTEMPTS, CALL_TIMEOUT_SECONDS, FILES_TIMEOUT_SECONDS, ProposalWriter, check_rationale
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +119,8 @@ ASK_SCHEMA = _strict(
         },
     },
 )
+
+FILES_SCHEMA = files_schema(ASK_SCHEMA, ACTION_SCHEMA)
 
 RECAP_SCHEMA = _strict(
     "catch_up_recap",
@@ -387,6 +390,12 @@ class AskAnswer:
     documents: list[str] = ()
     action: AskAction | None = None
     progress: tuple[str, str] | None = None  # (task_id, status) for CS6, checked
+    # A message with files only (attached_files.py): the other changes the
+    # files call for, whether they concern the project, whether one is its brief.
+    more: tuple[AskAction, ...] = ()
+    relevant: bool = True
+    assignment: bool = False
+    pictures: dict[str, str] | None = None  # file name -> what the model read in its pictures
 
     @property
     def found(self) -> bool:
@@ -474,6 +483,7 @@ class PlanWriter:
         asker: int | None = None,
         focus: str | None = None,
         checkins: list[str] = (),
+        files: list[AttachedFile] = (),
     ) -> AskAnswer | None:
         """
         Answer a member as Cadence, from everything the project holds and the
@@ -483,13 +493,18 @@ class PlanWriter:
         gets silence without a model call, and a "maybe" answered with only a
         courtesy ("You're welcome!") is silence too: the 20/11 corpus showed
         the prompt alone does not hold this.
+        `files`: what the member attached; read whole against the plan, and the
+        answer may then carry several changes (FILES_SYSTEM).
         """
         if maybe and ACK_ONLY.match(question):
             return AskAnswer("", [], [], [])
         tasks = {t.task_id: t for t in state.tasks}
         milestones = {m.milestone_id: m for m in state.milestones}
         decisions = {d.decision_id: d for d in state.decisions}
-        names = {name for name, _ in documents}
+        attached = {f.name for f in files}
+        # An older version of an attached file would only contradict the new one.
+        documents = [d for d in documents if d[0] not in attached]
+        names = {name for name, _ in documents} | attached
         user = (
             "<project>\n"
             + (f"Today is {today.isoformat()}.\n" if today else "")
@@ -509,10 +524,11 @@ class PlanWriter:
             + "\nProgress questions you asked (CS6):\n"
             + ("\n".join(f"- {line}" for line in checkins) or "- (none)")
             + "\n</project>\n"
+            + (files_block(files) if files else "")
             + _asker(asker, focus, members, state)
             + "<chat>\n"
             + ("\n".join(chat[-CHAT_LINES:]) or "(no recent messages)")
-            + f"\n</chat>\n<question>\n{question}\n</question>"
+            + f"\n</chat>\n<question>\n{question or NO_WORDS}\n</question>"
             + (MAYBE_NOTE if maybe else "")
         )
 
@@ -521,6 +537,29 @@ class PlanWriter:
             if any(i not in known for i in unique):
                 raise ValueError(f"unknown {what} id")
             return [known[i] for i in unique]
+
+        tries = 0
+
+        def file_actions(drafts: list[dict]) -> list[AskAction]:
+            """
+            The changes a file calls for, checked. One bad draft asks the model
+            again; the second time it is left out, so the rest still reaches
+            the group. A file's dates can be past, and never write a profile.
+            """
+            nonlocal tries
+            tries += 1
+            actions = []
+            for draft in drafts:
+                try:
+                    action = _ask_action(_no_past_dates(draft, today), tasks, members, today)
+                except (ValueError, KeyError, TypeError):
+                    if tries < ATTEMPTS:
+                        raise
+                    logger.warning("files: a change that does not fit the plan was left out")
+                    continue
+                if action is not None and action.kind != "profile":
+                    actions.append(action)
+            return actions
 
         def check(data: dict) -> AskAnswer:
             used = list(dict.fromkeys(str(n) for n in data["documents"]))
@@ -545,13 +584,26 @@ class PlanWriter:
             progress_pair = (progress_task, status) if status != "none" else None
             if not found.answer and not maybe:
                 raise ValueError("empty answer")
-            action = _ask_action(data.get("action") or {}, tasks, members, today)
+            action = None if files else _ask_action(data.get("action") or {}, tasks, members, today)
             if action is not None and not found.answer:
                 raise ValueError("a change without a word to the member")
+            if files:
+                about = data["file"]
+                relevant = about["relevant"] is True
+                actions = file_actions([data.get("action") or {}, *data["more_actions"][:MAX_MORE_ACTIONS]]) if relevant else []
+                return AskAnswer(
+                    found.answer, found.tasks, found.milestones, found.decisions, found.documents,
+                    actions[0] if actions else None, progress_pair, tuple(actions[1:]), relevant,
+                    relevant and about["assignment"] is True,
+                    {str(p["name"]): str(p["text"]) for p in data["pictures"]},
+                )
             return AskAnswer(
                 found.answer, found.tasks, found.milestones, found.decisions, found.documents, action, progress_pair
             )
 
+        if files:
+            return await self._run("files", ASK_SYSTEM + FILES_SYSTEM, with_pictures(user, files), FILES_SCHEMA, check,
+                                   timeout=FILES_TIMEOUT_SECONDS)
         return await self._run("ask", ASK_SYSTEM, user, ASK_SCHEMA, check)
 
     async def draft_progress_question(
@@ -684,10 +736,10 @@ class PlanWriter:
 
         return await self._run("topics", TOPICS_SYSTEM, user, TOPICS_SCHEMA, check)
 
-    async def _run(self, name, system, user, schema, check):
+    async def _run(self, name, system, user, schema, check, timeout=CALL_TIMEOUT_SECONDS):
         for attempt in range(1, ATTEMPTS + 1):
             try:
-                return check(await self._writer.call_json(system, user, schema))
+                return check(await self._writer.call_json(system, user, schema, timeout=timeout))
             except (ValidationError, ValueError, KeyError, TypeError) as exc:
                 logger.warning("%s draft invalid (attempt %d): %s", name, attempt, exc)
             except Exception:
@@ -746,6 +798,18 @@ def _opening(text: str, members: dict[int, str]) -> str:
     names = {part.lower() for name in members.values() for part in name.split()}
     words = [w for w in re.findall(r"[\w']+", text.lower()) if w not in names]
     return " ".join(words[:3])
+
+
+def _no_past_dates(draft: dict, today: date | None) -> dict:
+    """An action drafted from a file, with the dates already gone left out."""
+    def ahead(value: Any) -> Any:
+        return None if value and today is not None and date.fromisoformat(value) < today else value
+
+    return {
+        **draft,
+        "due_date": ahead(draft.get("due_date")),
+        "items": [{**i, "due_date": ahead(i.get("due_date"))} for i in draft.get("items") or []],
+    }
 
 
 def _charter(state: ProjectState) -> str:

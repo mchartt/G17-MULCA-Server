@@ -78,6 +78,11 @@ class CoordinatorCommandMessage(CoordinatorIncomingMessage):
     # args.said = the message as written; args.maybe = true lets it stay
     # silent; args.chat = true when the client also sends the same message as
     # user_text (a follow-up), so the server does not mirror it twice.
+    # args.files (additive) = [{name, text, chars, readable}], and for a photo,
+    # a screenshot or a scan pictures = [JPEG data URLs]: files shared with
+    # the message, read by the adapter; Cadence reads them against the plan,
+    # keeps their text as documents and proposes cards. args.unasked = true: the
+    # member shared them without calling Cadence (silent if not about the project).
     # language (additive): args.language "en" | "it" | "" (follow the chat):
     # the language of everything the coordinator writes for this group.
     # task (additive): besides args.status, a member may set args.owner (a
