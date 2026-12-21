@@ -508,3 +508,45 @@ async def test_find_owners_keeps_the_owner_the_group_decided(store):
     assert item.reason.startswith("Deciso dal gruppo: ")
     user = writer._writer._client.calls[0]["messages"][-1]["content"]
     assert "Matteo il RASD" in user  # the model sees the decision log too
+
+
+# ----------------------------------------------------------------------
+# After a confirmed dependency: who takes the task it added
+# ----------------------------------------------------------------------
+
+
+async def confirmed_dependency(store, *answers):
+    """A confirmed card "Demo waits on Server access" (not in the plan yet), and the cards that follow it."""
+    await seed(store, dict(task_id="demo", title="Demo", owner_id=2, due_date=None))
+    payload = BlockerPayload(context=context("cs7_blockers_dependencies", "Demo waits on access"), task_id="demo",
+                             title="Demo", depends_on_title="Server access")
+    blocker = await ProposalService(store).create(ProposalKind.BLOCKER, payload, rationale="r", origin_channel="group")
+    router, queue = make_router(store, *answers)
+    await run(router, click(blocker.proposal_id, "confirm"))
+    await router._plan._owners
+    sent = [m.proposal for m in await drain(queue) if isinstance(m, CoordinatorProposalMessage)]
+    return router, queue, payload, [p for p in sent if p["proposal_id"] != blocker.proposal_id]
+
+
+def one_item(owner_id):
+    return dict(PLAN, items=[dict(PLAN["items"][0], title="Server access", owner_id=owner_id)])
+
+
+async def test_with_nobody_to_suggest_the_new_task_gets_a_card_someone_can_take(store):
+    """21/12 live: the card said "Server access from Matteo: anyone", and Confirm assigned nobody."""
+    router, _, payload, cards = await confirmed_dependency(store, one_item(None))
+    (card,) = cards
+    assert card["kind"] == "task_owner" and card["payload"]["owner_id"] is None
+    assert card["payload"]["title"] == "Server access"
+    assert [e["text"] for e in card["payload"]["context"]["evidence"]] == [e.text for e in payload.context.evidence]
+
+    await run(router, click(card["proposal_id"], "take"))
+    owners = {t.title: t.owner_id for t in (await store.load_state()).tasks}
+    assert owners["Server access"] == click(card["proposal_id"], "take").member_id
+    assert len(owners) == 2  # the same task, not a copy
+
+
+async def test_with_someone_to_suggest_the_new_task_still_gets_the_plan_card(store):
+    _, _, _, cards = await confirmed_dependency(store, one_item(3))
+    (card,) = cards
+    assert card["kind"] == "plan" and card["payload"]["items"][0]["owner_id"] == 3

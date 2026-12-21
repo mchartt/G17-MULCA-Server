@@ -453,6 +453,37 @@ async def test_user_transcripts_reach_the_transcript_hook():
     assert received == [("in-1", "hello there")]
 
 
+async def test_a_failed_transcription_ends_the_wait_and_is_logged_once(caplog):
+    # 21 Dec 2026: a transcription the provider cannot do (on Azure, a
+    # deployment that does not exist) comes as a ".failed" event nobody
+    # handled, so every spoken turn silently counted as noise.
+    agent = make_agent()
+    received = []
+
+    async def record(item_id, transcript):
+        received.append((item_id, transcript))
+
+    agent.on_transcript = record
+    failed = "conversation.item.input_audio_transcription.failed"
+
+    with caplog.at_level("DEBUG"):
+        await agent._interpret(_Event(failed, item_id="in-1", error=_Obj(message="DeploymentNotFound")))
+        await agent._interpret(_Event(failed, item_id="in-2", error=_Obj(message="DeploymentNotFound")))
+
+    assert received == [("in-1", ""), ("in-2", "")]
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "could not transcribe" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "MUCA_TRANSCRIPTION_MODEL" in warnings[0].getMessage()
+
+
+def test_the_transcription_model_can_be_named_by_the_deployment():
+    from muca_server.agents.openai.main_agent import transcription_model
+
+    assert transcription_model({}) == "gpt-4o-transcribe"
+    assert transcription_model({"MUCA_TRANSCRIPTION_MODEL": "  "}) == "gpt-4o-transcribe"
+    assert transcription_model({"MUCA_TRANSCRIPTION_MODEL": " gpt-4o-mini-transcribe "}) == "gpt-4o-mini-transcribe"
+
+
 def test_prompt_echo_is_cut_and_real_speech_kept():
     prompt = (
         'The conversation is in English or Italian, sometimes switching '

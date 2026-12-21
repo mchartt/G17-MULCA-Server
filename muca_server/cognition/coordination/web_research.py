@@ -12,7 +12,8 @@ Web research for Cadence: a bounded loop, with its guarantees in code.
                 whether sources disagree); check_findings() then checks in code
                 that a search really ran and that every source was really read.
     Refine      not enough: one more round with the model's next question, unless
-                it repeats an earlier one, or rounds or time are over.
+                it repeats an earlier one, or rounds or time are over. An answer
+                the checks refused is asked for again once.
     Answer      Research: the text and its sources, or an honest failure.
 
 What the code guarantees, whatever the model writes:
@@ -61,8 +62,11 @@ class Budget:
     calls_per_round: int = 3
 
 
-ORDINARY = Budget(rounds=3, seconds=45)
-COMPLEX = Budget(rounds=5, seconds=100)
+# A group waits in a chat: the clock ends a search well before the rounds do. What
+# was verified by then is said, with what is missing (measured 21/12: rounds 3-5
+# took up to a minute and never completed an answer).
+ORDINARY = Budget(rounds=3, seconds=25)
+COMPLEX = Budget(rounds=5, seconds=40)
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,7 +259,7 @@ class WebResearcher:
         asked = " ".join(question.split())[:MAX_RESEARCH_QUESTION]
         questions: list[str] = []
         earlier: list[str] = []
-        searches, tokens, cost, worked = 0, (0, 0), 0.0, False
+        searches, tokens, cost, worked, retried = 0, (0, 0), 0.0, False, False
         best: tuple[str, tuple[WebSource, ...], str] | None = None
 
         def end(outcome: Outcome, text: str = "", sources: tuple[WebSource, ...] = (), missing: str = "") -> Research:
@@ -288,6 +292,9 @@ class WebResearcher:
             except Unverified as error:
                 logger.info("web research round %d not verified: %s", len(questions), error)
                 earlier.append(f"the last answer was refused: {error}")
+                if not retried and found.searches > 0 and str(found.verdict.get("answer") or "").strip():
+                    retried = True  # it found something and wrote it badly: the same question, once more
+                    continue
             else:
                 if found.verdict.get("enough") is True:
                     return end(Outcome.ANSWERED, text, sources)

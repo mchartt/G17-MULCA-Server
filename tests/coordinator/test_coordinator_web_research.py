@@ -132,6 +132,14 @@ async def test_a_provider_error_after_a_partial_answer_keeps_the_verified_part()
     assert "I could not confirm: the price in euro." in research_text(result, it=False)
 
 
+async def test_an_answer_the_checks_refuse_is_asked_for_again_once():
+    result, search = await run(found("Three files, no source."), found("Three files [1]."))
+    assert result.outcome is Outcome.ANSWERED and result.rounds == 2
+    assert search.calls[0]["question"] == search.calls[1]["question"] and "refused" in search.calls[1]["earlier"][0]
+    result, search = await run(*[found("Three files, no source.") for _ in range(3)])
+    assert result.outcome is Outcome.NOT_FOUND and len(search.calls) == 2
+
+
 async def test_nothing_reliable_is_said_as_such():
     result, _ = await run(found("", ()))
     assert result.outcome is Outcome.NOT_FOUND

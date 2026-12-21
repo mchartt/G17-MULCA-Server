@@ -78,7 +78,13 @@ the code does not change (INTEGRATION_MAP.md, section 6).
 | `gpt-5` | gpt-5 (2025-08-07) | daily summary (falls back to gpt-4o) | optional |
 | `gpt-4o-mini` | gpt-4o-mini (2024-07-18) | web search (not used by the coordinator) | optional |
 
-`gpt-4o-transcribe` is voice only: skip it.
+`gpt-4o-transcribe` is voice only: skip it, unless the group uses
+`/coordinator voice`. Since 21/12/2026 voice is used: deploy a transcription
+model (`gpt-4o-transcribe` or `gpt-4o-mini-transcribe`, wherever the student
+subscription allows it) and, if its deployment name is not
+`gpt-4o-transcribe`, set `MUCA_TRANSCRIPTION_MODEL` to that name on Render.
+Without it every spoken turn comes back with no words, and the server logs
+"could not transcribe a spoken turn" once per session.
 
 ## Azure is independent of the coordinator switch
 

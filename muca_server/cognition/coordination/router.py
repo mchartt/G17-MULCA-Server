@@ -61,6 +61,7 @@ from ...protocol.coordinator import (
     ProposalResponseMessage,
 )
 from ...protocol.outgoing import AssistantTextMessage
+from .attached_files import PASTED
 from .card_requests import CardRequests
 from .catchup import CatchUp, channel_of, summary_line
 from .checkin_timer import CheckinTimer
@@ -242,6 +243,8 @@ class CoordinatorRouter:
             silent=self._ask_stayed_silent,
             researcher=researcher,
             activity=self._activity,
+            keep_document=self._keep_shared,
+            charter_from=self._charter_from_file,
         )
         if self.proactive is not None:
             # R11: what the lab's agent would answer in the group chat, Cadence answers.
@@ -538,8 +541,9 @@ class CoordinatorRouter:
             elif message.command in ("planning", "checkin", "task", "milestone", "why", "ask") and await self._empty_channel():
                 # Nothing to plan or answer from: say how to link, no model call.
                 # A "maybe" (the name mid-sentence) stays silent.
-                maybe = message.command == "ask" and message.args.get("maybe") is True
-                await self._notice(True, "" if maybe else not_linked_yet(), request_id)
+                # So does a file shared without calling Cadence (args.unasked).
+                quiet = message.command == "ask" and (message.args.get("maybe") is True or message.args.get("unasked") is True)
+                await self._notice(True, "" if quiet else not_linked_yet(), request_id)
             elif message.command in ("planning", "checkin", "task", "milestone", "why", "ask"):
                 maybe = message.command == "ask" and message.args.get("maybe") is True
                 if message.command == "ask" and message.args.get("chat") is not True:
@@ -695,6 +699,35 @@ class CoordinatorRouter:
         await store.add_document(new_id(), name, text, member_id, time.time())
         return ""
 
+    async def _keep_shared(self, name: str, text: str, member_id: int) -> str:
+        """
+        A file shared in the chat, kept as a document ("" or why not). The same
+        name again is a new version and takes the older one's place, except
+        Discord's "message.txt", the name of every long paste.
+        """
+        if name == PASTED:
+            taken = {d.name for d in (await self._store_now().load_state()).documents}
+            number = 2
+            while name in taken:
+                name, number = f"message ({number}).txt", number + 1
+        elif await self._store_now().replace_document(new_id(), name, text, member_id, time.time()):
+            await self._send_state("")
+            return ""
+        refused = await self._keep_document(name, text, member_id)
+        if not refused:
+            await self._send_state("")
+        return refused
+
+    async def _charter_from_file(self, member_id: int, text: str, channel: str) -> bool:
+        """The assignment shared in the chat of a project with no goal yet: its charter card, as with a kickoff."""
+        if self._kickoff is not None and not self._kickoff.done():
+            return False
+        draft = await self._writer.draft_charter(text, today=self._today())
+        if draft is None:
+            return False
+        await self._post_charter(draft, member_id, channel)
+        return True
+
     async def _on_document(self, message: CoordinatorCommandMessage) -> None:
         """
         A member adds or removes a document Cadence reads as project context
@@ -786,21 +819,24 @@ class CoordinatorRouter:
         except Exception:
             await self._fail(message.event, message.request_id)
 
-    async def _on_kickoff(self, message: CoordinatorCommandMessage, text: str) -> None:
-        draft = await self._writer.draft_charter(text, today=self._today())
-        if draft is None:
-            await self._notice(False, UNAVAILABLE, message.request_id)
-            return
+    async def _post_charter(self, draft, member_id: int, channel: str) -> None:
         # A member started the kickoff: the card says who asked, not "Stepping in because".
-        asker = self._roster().get(message.member_id, "")
+        asker = self._roster().get(member_id, "")
         it = italian(await self._store_now().setting("language"), draft.rationale)
         proposal = await self._service().create(
             ProposalKind.CHARTER,
             draft.payload,
             rationale=asked_rationale(draft.rationale, asker, it),
-            origin_channel=message.channel,
+            origin_channel=channel,
         )
         await self._send_proposal(proposal)
+
+    async def _on_kickoff(self, message: CoordinatorCommandMessage, text: str) -> None:
+        draft = await self._writer.draft_charter(text, today=self._today())
+        if draft is None:
+            await self._notice(False, UNAVAILABLE, message.request_id)
+            return
+        await self._post_charter(draft, message.member_id, message.channel)
         await self._notice(
             True,
             "Charter card posted: any member can confirm or reject it.",
@@ -835,7 +871,7 @@ class CoordinatorRouter:
             if proposal is not None and proposal.kind is ProposalKind.BLOCKER and proposal.status is ProposalStatus.APPLIED:
                 # A confirmed dependency can add tasks nobody owns: ask who takes them, with a card.
                 added = [t.task_id for t in (await self._store_now().load_state()).tasks if t.task_id not in before]
-                self._plan.suggest_owners(added, message.channel)
+                self._plan.suggest_owners(added, message.channel, evidence=proposal.payload["context"]["evidence"])
 
     async def _on_approach(self, message: CoordinatorCommandMessage) -> None:
         """"Plan together": ask how the group plans the work, now (a member's action)."""
