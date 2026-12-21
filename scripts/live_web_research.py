@@ -350,9 +350,11 @@ def report(path: Path) -> str:
     graded = [r for r in rows if r.get("grade")]
     if graded:
         claims = sum(r["grade"]["claims"] for r in graded)
+        cited = [r for r in graded if r.get("sources")]  # a general answer has no source to be held against
         useful = [r for r in graded if r["category"] == "proactive"]
         out += ["", f"## Quality, by {head['grader']} (not calibrated on people yet)", "",
-                f"- claims supported {ratio(sum(r['grade']['supported'] for r in graded), claims)}",
+                f"- claims supported by a cited source, answers from the web only: "
+                f"{ratio(sum(r['grade']['supported'] for r in cited), sum(r['grade']['claims'] for r in cited))}",
                 f"- claims correct {ratio(sum(r['grade']['correct'] for r in graded), claims)}",
                 f"- invented sources: {sum(r['grade']['invented_sources'] for r in graded)}",
                 f"- proactive messages worth it {ratio(sum(r['grade']['worth_it'] for r in useful), len(useful))}", "",
