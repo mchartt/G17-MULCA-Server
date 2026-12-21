@@ -25,7 +25,7 @@ MODEL_ENV_VAR = "MUCA_COORDINATOR_MODEL"
 PROGRESS_ENV_VAR = "MUCA_COORDINATOR_PROGRESS_CHECKINS"
 # Web research (web_research.py): off unless switched on, because it sends a
 # question outside. Its model (default: the coordinator's), its reasoning effort
-# (default: low, the pages carry the facts) and the most rounds for an ordinary / complex question.
+# (default: medium; low was faster and got a price wrong, 21/12) and the most rounds for an ordinary / complex question.
 RESEARCH_ENV_VAR = "MUCA_COORDINATOR_WEB_RESEARCH"
 RESEARCH_MODEL_ENV_VAR = "MUCA_WEB_RESEARCH_MODEL"
 RESEARCH_EFFORT_ENV_VAR = "MUCA_WEB_RESEARCH_EFFORT"
@@ -47,7 +47,7 @@ class CoordinatorSettings:
     timezone: str = "Europe/Rome"
     web_research: bool = False
     research_model: str = DEFAULT_WRITER_MODEL
-    research_effort: str = "low"
+    research_effort: str = "medium"
     research_rounds: int = 3
     research_complex_rounds: int = 5
 
@@ -62,7 +62,7 @@ class CoordinatorSettings:
             writer_model=writer_model,
             web_research=enabled and env.get(RESEARCH_ENV_VAR, "").strip().lower() in TRUE_WORDS,
             research_model=env.get(RESEARCH_MODEL_ENV_VAR, "").strip() or writer_model,
-            research_effort=env.get(RESEARCH_EFFORT_ENV_VAR, "").strip() or "low",
+            research_effort=env.get(RESEARCH_EFFORT_ENV_VAR, "").strip() or "medium",
             research_rounds=_rounds(env.get(RESEARCH_ROUNDS_ENV_VAR, ""), 3),
             research_complex_rounds=_rounds(env.get(RESEARCH_COMPLEX_ROUNDS_ENV_VAR, ""), 5),
             progress_checkins=env.get(PROGRESS_ENV_VAR, "").strip().lower() not in FALSE_WORDS,
