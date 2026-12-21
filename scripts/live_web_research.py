@@ -398,6 +398,10 @@ async def benchmark(args) -> None:
     if args.sample and args.sample < len(chosen):  # evenly spread, the same ones every time
         chosen = [chosen[int(n * len(chosen) / args.sample)] for n in range(args.sample)]
     jobs = [(s, run) for s in chosen for run in range(1, (args.repeats if s.critical else 1) + 1)]
+    if args.skip:  # a stopped run goes on where it was, without paying twice
+        kept = [json.loads(line) for line in Path(args.skip).read_text(encoding="utf-8").splitlines()[1:]]
+        seen = {(row["id"], row["run"]) for row in kept}
+        jobs = [(s, run) for s, run in jobs if (s.id, run) not in seen]
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, cwd=Path(__file__).parent).stdout.strip()
     path = Path(args.out)
     slots = asyncio.Semaphore(args.parallel)
@@ -446,6 +450,7 @@ def main() -> None:
     parser.add_argument("--max-usd", type=float, default=1.0)
     parser.add_argument("--category", default="", help="comma separated")
     parser.add_argument("--sample", type=int, default=0, help="only so many scenarios, evenly spread")
+    parser.add_argument("--skip", default="", help="results of a stopped run: what it holds is not run again")
     parser.add_argument("--env", default="")
     args = parser.parse_args()
     if args.what != "report":
