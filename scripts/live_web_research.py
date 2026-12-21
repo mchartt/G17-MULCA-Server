@@ -91,7 +91,7 @@ def price(model: str, tokens: tuple[int, int], searches: int = 0) -> float:
 class Pace:
     """Keeps the tokens of the last minute under the deployment's limit."""
 
-    def __init__(self, per_minute: int = 95_000) -> None:
+    def __init__(self, per_minute: int = 100_000) -> None:
         self._limit, self._spent, self._lock = per_minute, [], asyncio.Lock()
 
     async def room(self, expected: int) -> None:
@@ -416,7 +416,7 @@ async def benchmark(args) -> None:
                 if spent >= args.max_usd:
                     skipped += 1
                     return
-                await writing.room(4_000 if args.decide_only or not scenario.search or scenario.fault else 45_000)  # what Azure sets aside for one
+                await writing.room(4_000 if args.decide_only or not scenario.search or scenario.fault else 60_000)  # what Azure sets aside for one
                 row = await run_one(client, model, scenario, run, args.decide_only)
                 spent += price(model, row["tokens"]) + row.get("cost_usd", 0.0)
                 if args.grader and row["text"]:
