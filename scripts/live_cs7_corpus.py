@@ -290,7 +290,7 @@ class Usage:
 
 async def writer_level(env: dict, split: str, only: str, repeats: int) -> int:
     usage = Usage()
-    model = env.get("MUCA_COORDINATOR_MODEL", "gpt-6.1-sol")
+    model = env.get("MUCA_COORDINATOR_MODEL", "gpt-6.2-sol")
     proactive = ProactiveWriter(ProposalWriter(build_openai_client(env), model=model, record_cost=usage))
     cases = [c for c in CASES if not c.judge_only and (split == "all" or c.split == split) and only.lower() in c.name.lower()]
     rows: dict[str, list[list[str]]] = defaultdict(list)

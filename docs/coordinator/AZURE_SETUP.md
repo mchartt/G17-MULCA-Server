@@ -16,12 +16,16 @@ portal" was done by Claude in Matteo's browser; what is left is in "Still to do"
 | Deployment (= name used by the code) | Model, version | Type | Used for |
 |---|---|---|---|
 | `gpt-realtime-2.1-mini` | 2026-07-07 | Global Standard | main and intervention agents (Realtime) |
-| `gpt-6.1-sol` | 2026-09-29 | Global Standard | coordinator cards, planning, check-in, "why" (`MUCA_COORDINATOR_MODEL`) |
+| `gpt-6.2-sol` | 2026-11-17 | Global Standard | coordinator cards, planning, check-in, "why" (`MUCA_COORDINATOR_MODEL`), since 21/12/2026 |
+| `gpt-6.1-sol` | 2026-09-29 | Global Standard | the same until 21/12/2026; kept to go back |
+| `gpt-4o-transcribe` | 2025-03-20 | Global Standard | voice transcription (default of `MUCA_TRANSCRIPTION_MODEL`), created 21/12/2026, retires 26/02/2027 |
 | `gpt-6-luna` | 2026-09-22 | Global Standard | lab summaries, everyday and daily (`MUCA_SUMMARY_MODEL`, `MUCA_DAILY_SUMMARY_MODEL`) |
 | `text-embedding-3-small` | 1 | Global Standard | `remember`, search in the log |
 
 Not deployed on purpose: `gpt-4o`, `gpt-5` (replaced by the variables above),
-`gpt-4o-mini` (web search, not used), `gpt-4o-transcribe` (voice).
+`gpt-4o-mini` (web search, not used). `gpt-transcribe` and
+`gpt-live-transcribe` are newer, but this subscription has quota 0 for them
+(read 21/12/2026).
 
 **Why France Central** (DECISIONS.md, 15/11): the student subscription allows
 only Austria East, France Central, Poland Central, Spain Central and

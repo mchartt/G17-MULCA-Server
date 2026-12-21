@@ -178,6 +178,7 @@ PRICES_PER_MILLION = {
     # OpenAI list prices, read 15 Nov 2026; Azure Global Standard prices
     # are assumed equal (NOT VERIFIED: check Cost Management).
     "gpt-6.1-sol": (2.0, 0.10, 0.0, 0.0, 10.0, 0.0),
+    "gpt-6.2-sol": (2.0, 0.10, 0.0, 0.0, 10.0, 0.0),  # same list price, read 21 Dec 2026
     "gpt-6-luna": (0.10, 0.01, 0.0, 0.0, 0.50, 0.0),
     "text-embedding-3-small": (0.02, 0.0, 0.0, 0.0, 0.0, 0.0),
     # web_search.py's default model -- content tokens only; the tool's own

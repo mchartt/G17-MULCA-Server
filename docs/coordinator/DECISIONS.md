@@ -543,3 +543,12 @@ Evidence and runs: `CONVERSATION_EVAL.md`.
   the window), which broke `opener.spec` and the CS3 step of `plan.spec`.
   The double reply is now stopped on the server (R10). Approval needed:
   this reverses a choice made in PR #33.
+
+## 2026-12-21 · Coordinator model: gpt-6.2-sol instead of gpt-6.1-sol
+
+- **Decision (Filippo):** `MUCA_COORDINATOR_MODEL` is `gpt-6.2-sol` (already
+  deployed on Azure). Summaries, Realtime and embeddings do not change.
+- **Cost:** same list price as gpt-6.1-sol, $2/$10 per million tokens (read
+  21/12; Azure price assumed equal, NOT VERIFIED). Priced in
+  `PRICES_PER_MILLION`, so the spending limits see it.
+- **Not verified:** the live conversation corpora were run on gpt-6.1-sol only.
