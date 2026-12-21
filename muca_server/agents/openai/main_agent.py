@@ -169,6 +169,7 @@ MAIN_TOKEN_LIMIT = 24_000
 # 2026-10-07).
 PRICES_PER_MILLION = {
     "gpt-realtime": (4.0, 0.4, 32.0, 0.4, 16.0, 64.0),
+    "gpt-realtime-2.1": (4.0, 0.4, 32.0, 0.4, 24.0, 64.0),  # read 21 Dec 2026
     "gpt-realtime-2.1-mini": (0.6, 0.06, 10.0, 0.3, 2.4, 20.0),
     TRANSCRIPTION_MODEL: (2.5, 0.0, 2.5, 0.0, 10.0, 0.0),
     SUMMARY_MODEL: (2.5, 1.25, 0.0, 0.0, 10.0, 0.0),

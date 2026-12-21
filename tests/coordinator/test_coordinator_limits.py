@@ -277,5 +277,5 @@ def test_the_configured_text_models_are_priced():
     """An unpriced model would count as free and slip past the spending limits."""
     from muca_server.agents.openai.main_agent import PRICES_PER_MILLION
 
-    for model in ("gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna", "gpt-4o", "gpt-5", "gpt-realtime-2.1-mini", "text-embedding-3-small"):
+    for model in ("gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna", "gpt-4o", "gpt-5", "gpt-realtime-2.1", "gpt-realtime-2.1-mini", "text-embedding-3-small"):
         assert model in PRICES_PER_MILLION

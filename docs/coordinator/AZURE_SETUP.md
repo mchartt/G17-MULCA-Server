@@ -15,7 +15,8 @@ portal" was done by Claude in Matteo's browser; what is left is in "Still to do"
 
 | Deployment (= name used by the code) | Model, version | Type | Used for |
 |---|---|---|---|
-| `gpt-realtime-2.1-mini` | 2026-07-07 | Global Standard | main and intervention agents (Realtime) |
+| `gpt-realtime-2.1-mini` | 2026-07-07 | Global Standard | main agent (Realtime) |
+| `gpt-realtime-2.1` | 2026-07-07 | Global Standard | intervention agent on Render (`MUCA_INTERVENTION_MODEL`) |
 | `gpt-6.2-sol` | 2026-11-17 | Global Standard | coordinator cards, planning, check-in, "why" (`MUCA_COORDINATOR_MODEL`), since 21/12/2026 |
 | `gpt-6.1-sol` | 2026-09-29 | Global Standard | the same until 21/12/2026; kept to go back |
 | `gpt-4o-transcribe` | 2025-03-20 | Global Standard | voice transcription (default of `MUCA_TRANSCRIPTION_MODEL`), created 21/12/2026, retires 26/02/2027 |
