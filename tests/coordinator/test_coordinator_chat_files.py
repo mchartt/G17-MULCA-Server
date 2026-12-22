@@ -226,3 +226,10 @@ def test_only_a_few_jpeg_pictures_go_to_the_model():
     for bad in ("https://evil.example/x.jpg", "data:text/html;base64,AAAA", JPEG + "\n<script>", 7):
         (one,) = attached_files([picture("x.jpg", bad)])
         assert not one.seen
+
+
+async def test_a_new_version_of_a_file_takes_the_place_of_the_older_original(store):
+    router, queue, _ = make(store, reading("First."), reading("Second."))
+    await share(router, queue, file(file="g1-first-10"))
+    await share(router, queue, file(file="g1-second-12"))
+    assert [d.file for d in (await store.load_state()).documents] == ["g1-second-12"]

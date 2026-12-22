@@ -146,13 +146,14 @@ CREATE TABLE IF NOT EXISTS coord_setting (
     value  TEXT NOT NULL
 );
 -- Documents the group gave Cadence as context (the assignment, notes): their
--- text only, never the file. Command "document"; kickoff adds them too.
+-- text, and the adapter's id of the file. Command "document"; kickoff adds them too.
 CREATE TABLE IF NOT EXISTS coord_document (
     document_id  TEXT PRIMARY KEY,
     name         TEXT NOT NULL,
     text         TEXT NOT NULL,
     added_by     INTEGER,
-    added_at     REAL NOT NULL
+    added_at     REAL NOT NULL,
+    file         TEXT NOT NULL DEFAULT ''
 );
 -- "Helpful" on a proactive card: one row per member and card. Feedback
 -- only: it never changes the project state or the card.
@@ -270,6 +271,10 @@ class CoordinationStore:
                 cursor = await db.execute("PRAGMA table_info(coord_task_dependency)")
                 if "source" not in {row[1] for row in await cursor.fetchall()}:
                     await db.execute("ALTER TABLE coord_task_dependency ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+                # Files made before the originals were kept get the column (old documents: text only).
+                cursor = await db.execute("PRAGMA table_info(coord_document)")
+                if "file" not in {row[1] for row in await cursor.fetchall()}:
+                    await db.execute("ALTER TABLE coord_document ADD COLUMN file TEXT NOT NULL DEFAULT ''")
                 await db.executescript(TASK_TIMES)
             except Exception:
                 await db.close()
@@ -847,12 +852,13 @@ class CoordinationStore:
                     name=row["name"],
                     chars=row["chars"],
                     opening=row["opening"],
+                    file=row["file"],
                     added_by=row["added_by"],
                     added_at=row["added_at"],
                 )
                 for row in await _all_params(
                     db,
-                    "SELECT document_id, name, length(text) AS chars, substr(text, 1, ?) AS opening, added_by, added_at"
+                    "SELECT document_id, name, length(text) AS chars, substr(text, 1, ?) AS opening, file, added_by, added_at"
                     " FROM coord_document ORDER BY added_at",
                     (OPENING_CHARS,),
                 )
@@ -871,27 +877,31 @@ class CoordinationStore:
         )
 
     # ------------------------------------------------------------------
-    # Project documents (a member's own action: kept as text, never as a file)
+    # Project documents (a member's own action: the text, and where the file is)
     # ------------------------------------------------------------------
 
-    async def add_document(self, document_id: str, name: str, text: str, added_by: int | None, added_at: float) -> None:
+    async def add_document(
+        self, document_id: str, name: str, text: str, added_by: int | None, added_at: float, file: str = ""
+    ) -> None:
         db = await self._connect()
         try:
             await db.execute(
-                "INSERT INTO coord_document (document_id, name, text, added_by, added_at) VALUES (?, ?, ?, ?, ?)",
-                (document_id, name, text, added_by, added_at),
+                "INSERT INTO coord_document (document_id, name, text, added_by, added_at, file) VALUES (?, ?, ?, ?, ?, ?)",
+                (document_id, name, text, added_by, added_at, file),
             )
         finally:
             await db.close()
 
-    async def replace_document(self, document_id: str, name: str, text: str, added_by: int | None, added_at: float) -> bool:
+    async def replace_document(
+        self, document_id: str, name: str, text: str, added_by: int | None, added_at: float, file: str = ""
+    ) -> bool:
         """A new version of the document with this name, in its place; False when there is none."""
         db = await self._connect()
         try:
             cursor = await db.execute(
-                "UPDATE coord_document SET document_id = ?, text = ?, added_by = ?, added_at = ? WHERE document_id ="
+                "UPDATE coord_document SET document_id = ?, text = ?, added_by = ?, added_at = ?, file = ? WHERE document_id ="
                 " (SELECT document_id FROM coord_document WHERE name = ? ORDER BY added_at DESC LIMIT 1)",
-                (document_id, text, added_by, added_at, name),
+                (document_id, text, added_by, added_at, file, name),
             )
             return cursor.rowcount > 0
         finally:

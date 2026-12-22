@@ -113,7 +113,7 @@ class PlanCommands:
         remember: Callable[[int, str, str], Awaitable[None]] | None = None,
         answered: Callable[[str], Awaitable[None]] | None = None,
         silent: Callable[[str], Awaitable[None]] | None = None,
-        keep_document: Callable[[str, str, int], Awaitable[str]] | None = None,
+        keep_document: Callable[[str, str, int, str], Awaitable[str]] | None = None,
         charter_from: Callable[[int, str, str], Awaitable[bool]] | None = None,
         clock: Callable[[], float] = time.monotonic,
         researcher: WebResearcher | None = None,
@@ -708,7 +708,7 @@ class PlanCommands:
             for f in readable:
                 if not f.text:  # a picture with nothing to keep, or not read this time
                     continue
-                problem = await self._keep_document(f.name, f.text, message.member_id)
+                problem = await self._keep_document(f.name, f.text, message.member_id, f.file)
                 refused = problem or refused
         notes = file_notes(files, refused=localize(refused, it), it=it)
         if answer is None:

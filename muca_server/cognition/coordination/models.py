@@ -128,7 +128,8 @@ class Decision(_Model):
 
 
 # A project document: kept as text so Cadence can read it when it answers
-# (Project settings > Documents). The file itself is never kept.
+# (Library, Project settings > Documents). The file itself stays with the
+# adapter that received it; the server only remembers its id there.
 MAX_DOCUMENT_CHARS = 20_000
 MAX_DOCUMENTS = 20
 OPENING_CHARS = 400
@@ -141,6 +142,7 @@ class ProjectDocument(_Model):
     name: str = Field(min_length=1, max_length=MAX_TITLE)
     chars: int = 0
     opening: str = ""  # the first lines, for the cover in the Library
+    file: str = ""  # the adapter's id of the original file; "" when there is none
     added_by: int | None = None
     added_at: float = 0.0
 

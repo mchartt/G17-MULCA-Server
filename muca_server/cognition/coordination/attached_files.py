@@ -9,7 +9,7 @@ compares it with the plan (plan_writer.answer_question with `files`), says in
 the chat what matters, and proposes what should change as cards a member
 confirms: a file never changes the plan by itself (project rule). A file about
 the project stays in it as a document (its text, or what the model read in the
-picture, never the file), so Cadence
+picture, and the adapter's id of the file, args.files[].file), so Cadence
 can read it again later; the same name again replaces the older version.
 """
 
@@ -26,6 +26,7 @@ MAX_FILES_CHARS = 40_000  # what the model reads of one message's files, togethe
 MAX_PICTURES = 4  # per message: each one costs the model about as much as two pages of text
 MAX_PICTURE_CHARS = 1_500_000  # one picture as a data URL (the adapter makes them far smaller)
 PICTURE = re.compile(r"data:image/jpeg;base64,[A-Za-z0-9+/]+=*")
+FILE_ID = re.compile(r"[A-Za-z0-9-]{1,100}")
 MAX_MORE_ACTIONS = 2  # cards besides the first: at most three from one message
 # Discord turns a long paste into "message.txt": two of them are two texts, not two versions.
 PASTED = "message.txt"
@@ -38,11 +39,17 @@ class AttachedFile:
     readable: bool  # it has text
     truncated: bool
     pictures: tuple[str, ...] = ()  # data URLs, only for the model
+    file: str = ""  # the adapter's id of the original
 
     @property
     def seen(self) -> bool:
         """Whether Cadence can read it at all, as text or as pictures."""
         return self.readable or bool(self.pictures)
+
+
+def file_id(raw: Any) -> str:
+    """The adapter's id of a file, or "" for anything that does not look like one."""
+    return raw if isinstance(raw, str) and FILE_ID.fullmatch(raw) else ""
 
 
 def attached_files(raw: Any) -> list[AttachedFile]:
@@ -66,7 +73,7 @@ def attached_files(raw: Any) -> list[AttachedFile]:
         )[:frames]
         frames -= len(pictures)
         cut = len(text) < length or (bool(pictures) and (len(pictures) < len(shown) or item.get("truncated") is True))
-        files.append(AttachedFile(name, text, bool(text) and (item.get("readable") is not False), cut, pictures))
+        files.append(AttachedFile(name, text, bool(text) and (item.get("readable") is not False), cut, pictures, file_id(item.get("file"))))
     return files
 
 

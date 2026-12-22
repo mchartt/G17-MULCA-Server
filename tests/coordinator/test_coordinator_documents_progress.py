@@ -154,3 +154,25 @@ async def test_an_old_kickoff_with_text_only_keeps_no_document(store):
     await router.route_coordinator(command("kickoff", text="Assignment text"))
     await router.wait_for_background()
     assert await store.document_texts() == []
+
+
+# ----------------------------------------------------------------------
+# The original file: only its id travels, the adapter keeps the file
+# ----------------------------------------------------------------------
+
+
+async def test_a_document_carries_the_id_of_its_file_and_nothing_that_is_not_one(store):
+    router, queue, _ = make(store)
+    for name, file in (("a.pdf", "g1-abc-120"), ("b.pdf", "../../secret"), ("c.pdf", None)):
+        await router.route_coordinator(command("document", add={"name": name, "text": "words", "file": file}))
+    state = of_type(await drain(queue), CoordinatorStateMessage)[-1].state
+    assert [d["file"] for d in state["documents"]] == ["g1-abc-120", "", ""]
+
+
+async def test_a_database_made_before_files_were_kept_opens_with_its_documents(store):
+    await store.add_document("old", "old.pdf", "words", 1, 1.0)
+    db = await store._connect()
+    await db.execute("ALTER TABLE coord_document DROP COLUMN file")
+    await db.close()
+    store._ready = False
+    assert [(d.name, d.file) for d in (await store.load_state()).documents] == [("old.pdf", "")]

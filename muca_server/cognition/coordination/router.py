@@ -61,7 +61,7 @@ from ...protocol.coordinator import (
     ProposalResponseMessage,
 )
 from ...protocol.outgoing import AssistantTextMessage
-from .attached_files import PASTED
+from .attached_files import PASTED, file_id
 from .card_requests import CardRequests
 from .catchup import CatchUp, channel_of, summary_line
 from .checkin_timer import CheckinTimer
@@ -689,9 +689,9 @@ class CoordinatorRouter:
         await self._notice(True, text, message.request_id)
         await self._send_state("")
 
-    async def _keep_document(self, name: str, text: str, member_id: int | None) -> str:
+    async def _keep_document(self, name: str, text: str, member_id: int | None, file: str = "") -> str:
         """
-        Keep one document's text; "" if kept, else why not. Names and text are
+        Keep one document's text, and the id of its file; "" if kept, else why not. Names and text are
         trimmed to the limits; empty ones and documents past MAX_DOCUMENTS are refused.
         """
         name = " ".join(name.split())[:MAX_TITLE]
@@ -701,10 +701,10 @@ class CoordinatorRouter:
         store = self._store_now()
         if len((await store.load_state()).documents) >= MAX_DOCUMENTS:
             return f"A project keeps up to {MAX_DOCUMENTS} documents: remove one first."
-        await store.add_document(new_id(), name, text, member_id, time.time())
+        await store.add_document(new_id(), name, text, member_id, time.time(), file)
         return ""
 
-    async def _keep_shared(self, name: str, text: str, member_id: int) -> str:
+    async def _keep_shared(self, name: str, text: str, member_id: int, file: str = "") -> str:
         """
         A file shared in the chat, kept as a document ("" or why not). The same
         name again is a new version and takes the older one's place, except
@@ -715,10 +715,10 @@ class CoordinatorRouter:
             number = 2
             while name in taken:
                 name, number = f"message ({number}).txt", number + 1
-        elif await self._store_now().replace_document(new_id(), name, text, member_id, time.time()):
+        elif await self._store_now().replace_document(new_id(), name, text, member_id, time.time(), file):
             await self._send_state("")
             return ""
-        refused = await self._keep_document(name, text, member_id)
+        refused = await self._keep_document(name, text, member_id, file)
         if not refused:
             await self._send_state("")
         return refused
@@ -741,7 +741,9 @@ class CoordinatorRouter:
         args = message.args
         if isinstance(args.get("add"), dict):
             name = str(args["add"].get("name", ""))
-            refused = await self._keep_document(name, str(args["add"].get("text", "")), message.member_id)
+            refused = await self._keep_document(
+                name, str(args["add"].get("text", "")), message.member_id, file_id(args["add"].get("file"))
+            )
             if refused:
                 await self._notice(False, refused, message.request_id)
                 return
@@ -814,7 +816,10 @@ class CoordinatorRouter:
             await self._keep_document("Project description", description, message.member_id)
         for document in message.args.get("documents") or []:
             if isinstance(document, dict):
-                await self._keep_document(str(document.get("name", "")), str(document.get("text", "")), message.member_id)
+                await self._keep_document(
+                    str(document.get("name", "")), str(document.get("text", "")), message.member_id,
+                    file_id(document.get("file")),
+                )
         self._kickoff = asyncio.create_task(self._run_kickoff(message, text))
 
     async def _run_kickoff(self, message: CoordinatorCommandMessage, text: str) -> None:

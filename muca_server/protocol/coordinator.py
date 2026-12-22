@@ -83,6 +83,9 @@ class CoordinatorCommandMessage(CoordinatorIncomingMessage):
     # the message, read by the adapter; Cadence reads them against the plan,
     # keeps their text as documents and proposes cards. args.unasked = true: the
     # member shared them without calling Cadence (silent if not about the project).
+    # files[].file (additive, also in document's add and kickoff's documents): the
+    # adapter's own id of the original file. Kept with the document and given back
+    # in the state, never read here: the file itself does not reach this server.
     # language (additive): args.language "en" | "it" | "" (follow the chat):
     # the language of everything the coordinator writes for this group.
     # task (additive): besides args.status, a member may set args.owner (a
