@@ -927,6 +927,15 @@ class CoordinationStore:
         finally:
             await db.close()
 
+    async def document_text(self, document_id: str) -> str | None:
+        db = await self._connect()
+        try:
+            cursor = await db.execute("SELECT text FROM coord_document WHERE document_id = ?", (document_id,))
+            row = await cursor.fetchone()
+            return row[0] if row else None
+        finally:
+            await db.close()
+
     async def document_texts(self) -> list[tuple[str, str]]:
         """(name, text) of every document, oldest first: what Cadence reads when it answers."""
         db = await self._connect()
