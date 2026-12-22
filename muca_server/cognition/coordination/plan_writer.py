@@ -665,7 +665,7 @@ class PlanWriter:
                 pick(data["decision_ids"], decisions, "decision"),
                 used,
             )
-            if maybe and (COURTESY_ONLY.match(found.answer) or _small_talk(question, data, found.answer)):
+            if maybe and (COURTESY_ONLY.match(found.answer) or _small_talk(question, data, found.answer, _may_ask_back(question, chat, state))):
                 return AskAnswer("", [], [], [])
             if (state.tasks or state.charter) and NO_ACCESS.search(found.answer):
                 # 20/11 screenshot: "I have no access beyond the chat" while the plan was right there.
@@ -892,7 +892,8 @@ un questionario breve sarebbe perfetto", "io partirei dalle fonti", "we need
 real data": the teammates answer that, not you, even when you could add
 something); when one member talks to another by name, greets or leaves everybody
 ("ragazzi io stacco, a domani", "see you tomorrow all"); or when it needs no answer (ok, thanks, a
-joke; "grazie", "perfetto grazie", "ok": a thanks is never answered, not even
+joke, small talk, what somebody is doing now: "ahah che ridere la lezione",
+"vado a prendere un caffè"; never ask back about it; "grazie", "perfetto grazie", "ok": a thanks is never answered, not even
 "di nulla"). Silence = an empty string, empty lists and action kind "none".</note>"""
 # A whole message that is only an acknowledgement, and a whole answer that is
 # only a courtesy: neither needs Cadence to speak after a "maybe".
@@ -905,7 +906,7 @@ COURTESY_ONLY = re.compile(
     re.IGNORECASE,
 )
 CHAT_LINES = 30
-SMALL_TALK_WORDS = 15
+SMALL_TALK_WORDS = 30
 # Calls it, or is a question written without its mark ("ok good, whats the goal").
 _ASKS_SOMETHING = re.compile(
     r"\b(?:cadence|coordinat\w+|what'?s?|who'?s?|when'?s?|where'?s?|which|how|why|tell|show|explain|give|can|could|"
@@ -914,7 +915,30 @@ _ASKS_SOMETHING = re.compile(
 )
 
 
-def _small_talk(message: str, data: dict, answer: str) -> bool:
+# "spostala a venerdì", "assegnalo a Bruno", "move it to Friday": a request, so "which one?" is a fair answer.
+_REQUEST = re.compile(
+    r"^\W*(?:(?:ok|s[iì]|no|allora|poi|e|then|and|yes|please)\W+)*"
+    r"(?:\w{3,}(?:[aei]l[aoei]|[aei]mi|[aei]ci)|aggiungi|sposta|assegna|segna|togli|cambia|crea|metti|"
+    r"add|move|assign|mark|remove|change|create|put|set)\b",
+    re.IGNORECASE,
+)
+
+
+def _may_ask_back(message: str, chat: list[str], state: ProjectState) -> bool:
+    """
+    After a "maybe", may Cadence answer with a question? Only when the member
+    asked for something, spoke of the plan, or was answering Cadence's own
+    question. Live on 22/12 "ahah che ridere la lezione di ieri" got "Cos'è
+    successo di così divertente?": nobody was talking to it.
+    """
+    earlier = [line for line in chat if message.strip() not in line]
+    if earlier and re.match(r"(?:\[[^\]]+\] )?Cadence: .*\?\s*$", earlier[-1], re.DOTALL):
+        return True
+    planned = _words(" ".join([t.title for t in state.tasks] + [m.title for m in state.milestones]))
+    return bool(_REQUEST.search(message) or _words(message) & planned)
+
+
+def _small_talk(message: str, data: dict, answer: str, may_ask_back: bool = False) -> bool:
     """
     After a "maybe", a short line that says nothing about the project and
     answers no question ("A domani, Matteo!"): one message too many. The model
@@ -923,7 +947,8 @@ def _small_talk(message: str, data: dict, answer: str) -> bool:
     rests_on = any(data.get(key) for key in ("task_ids", "milestone_ids", "decision_ids", "documents"))
     acts = (data.get("action") or {}).get("kind", "none") != "none" or (data.get("progress") or {}).get("status", "none") != "none"
     asked = "?" in message or _ASKS_SOMETHING.search(message)
-    return not (rests_on or acts or asked or "?" in answer) and len(answer.split()) <= SMALL_TALK_WORDS
+    asks_back = "?" in answer and may_ask_back
+    return not (rests_on or acts or asked or asks_back) and len(answer.split()) <= SMALL_TALK_WORDS
 
 
 # A research answer already in the chat, with its [1] marks: Cadence may refer to it.
