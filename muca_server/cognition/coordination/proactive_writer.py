@@ -171,6 +171,12 @@ If a member has already said they will do the thing ("lo cerco io", "ci penso
 io", "me ne occupo io", "I'll do it", "on it"), it has an owner and there is
 nothing to hand out: return title "" (for a blocker or a decision card this
 does not apply).
+Read the tone. A joke ("my cat will write it"), a complaint, a rhetorical
+question, a story about others or a "what if" is not an agreement, a request, an
+open question or a blocker, not even when it names a task of the plan: no card.
+No card is written as title "" (question "" for a decision, certainty "none"
+for a blocker) with the other fields empty. When in doubt, no card: an unneeded
+one costs the group more than a missing one.
 Write every text in the language of the chat."""
 
 
@@ -186,7 +192,8 @@ Situation: the group agreed an action but nobody took it or gave it a date.
 - owner_id: suggest the member whose skills or free hours fit best, using only
   ids from the member list; null if nothing in the profiles supports a choice.
 - due_date: YYYY-MM-DD, a date said in the chat or the nearest milestone date
-  before which it must be done; null if neither exists. Never in the past.""",
+  before which it must be done; null if neither exists. Never in the past: a
+  day said without its month ("by the 5th") is the next one to come.""",
     ProposalKind.DELEGATION: """\
 Situation: several members are discussing a task one person could do alone.
 Do not suggest anyone: a member will press "I'll take it".
@@ -391,6 +398,8 @@ def _validate(kind, strategy_id, data, chat, members, tasks, today, decisions=()
     if kind is ProposalKind.BLOCKER and data.get("certainty") == NO_DEPENDENCY:
         raise NothingToDraft(strategy_id)  # CS7-W1: no dependency after all, no card, no retry
     if kind in (ProposalKind.TASK_OWNER, ProposalKind.DELEGATION) and not str(data.get("title", "")).strip():
+        raise NothingToDraft(strategy_id)
+    if kind is ProposalKind.DECISION and not str(data.get("question", "")).strip():
         raise NothingToDraft(strategy_id)
     numbers = data.pop("evidence")
     if not numbers:

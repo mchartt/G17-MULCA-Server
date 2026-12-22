@@ -115,6 +115,15 @@ class Research:
     tokens: tuple[int, int] = (0, 0)
     cost_usd: float = 0.0
     questions: tuple[str, ...] = field(default=())
+    checked: date | None = None  # the day it was searched, when it was not now (research_memory.py)
+
+
+class AnswerMemory(Protocol):
+    """Answers already found (research_memory.py)."""
+
+    async def recall(self, question: str, language: str) -> Research | None: ...
+
+    async def keep(self, question: str, language: str, found: Research) -> None: ...
 
 
 # ----------------------------------------------------------------------
@@ -252,14 +261,26 @@ class WebResearcher:
         ordinary: Budget = ORDINARY,
         complex_: Budget = COMPLEX,
         clock: Callable[[], float] = time.monotonic,
+        memory: AnswerMemory | None = None,
     ) -> None:
         self._provider = provider
+        self._memory = memory
         self._ordinary = ordinary
         self._complex = complex_
         self._clock = clock
 
+    async def recall(self, question: str, *, language: str) -> Research | None:
+        """The answer, if this very question was already answered and still holds: no search, no cost."""
+        return await self._memory.recall(question, language) if self._memory is not None else None
+
     async def run(self, question: str, *, complex_: bool = False, today: date, language: str) -> Research:
-        """Never raises: every way it can end is an Outcome."""
+        """Search, and keep a complete answer for the next time. Never raises: every way it can end is an Outcome."""
+        found = await self._search(question, complex_=complex_, today=today, language=language)
+        if self._memory is not None and found.outcome is Outcome.ANSWERED:
+            await self._memory.keep(question, language, found)
+        return found
+
+    async def _search(self, question: str, *, complex_: bool, today: date, language: str) -> Research:
         budget = self._complex if complex_ else self._ordinary
         started = self._clock()
         asked = " ".join(question.split())[:MAX_RESEARCH_QUESTION]
@@ -347,6 +368,8 @@ def research_text(found: Research, *, it: bool) -> str:
     lines = [found.text]
     if found.outcome is Outcome.PARTIAL and found.missing and not _SAYS_MISSING.search(found.text):
         lines.append(f"{'Non ho trovato conferma su' if it else 'I could not confirm'}: {found.missing.rstrip('.')}.")
+    if found.checked is not None:
+        lines.append(f"Verificato il {found.checked:%d/%m}." if it else f"Checked on {found.checked:%d %b}.")
     lines.append("Fonti web:" if it else "Web sources:")
     for n, source in enumerate(found.sources, start=1):
         when = f" ({source.date})" if source.date else ""
@@ -376,6 +399,18 @@ CLAIMS_SEARCH = re.compile(
     r"|\baccording to (?:the web|my search)\b",
     re.IGNORECASE,
 )
+
+
+_AGAIN = re.compile(
+    r"\b(?:di nuovo|ricontrolla\w*|riverifica\w*|ricerca(?:lo|la)?\s+ancora|aggiornat[aoie]|è ancora così|"
+    r"again|re-?check|double.?check|up to date|still (?:true|valid|the case))\b",
+    re.IGNORECASE,
+)
+
+
+def asks_to_search_again(text: str) -> bool:
+    """ "Check again", "is it still so?": an answer found before is not enough."""
+    return bool(_AGAIN.search(text or ""))
 
 
 def asks_not_to_search(text: str) -> bool:

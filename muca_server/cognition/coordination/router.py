@@ -81,7 +81,9 @@ from .models import (
 )
 from .opener import PlanOpener, is_question
 from .plan_commands import PlanCommands, asked_rationale
+from .idea import IdeaWriter
 from .open_fact import OpenFactWriter
+from .quiet import quiet_request
 from .plan_writer import PlanWriter, plan_lines
 from .plan_writes import topic_key
 from .progress import ProgressMonitor, timezone_from
@@ -90,6 +92,7 @@ from .proactive_writer import ProactiveWriter
 from .wording import italian, localize
 from .proposals import ProposalService, new_id
 from .reflection import build_reflection, week_of
+from .spoken_text import WAIT_SECONDS, SpokenText
 from .store import CoordinationStore
 from .web_research import WebResearcher
 from .writer import LANGUAGES, MAX_RATIONALE_CHARS, ProposalWriter
@@ -167,6 +170,7 @@ class CoordinatorRouter:
         progress_checkins: bool = False,
         timezone: str = "",
         researcher: WebResearcher | None = None,
+        spoken: SpokenText | None = None,
     ) -> None:
         # Set first: __getattr__ below reads it.
         self._conversation = conversation
@@ -185,6 +189,10 @@ class CoordinatorRouter:
         self._links = links
         self._live = live
         self._catchup = catchup
+        # What was said in the call, corrected before Cadence reads it (None: as heard).
+        self._spoken = spoken.for_group() if spoken is not None else None
+        # The last spoken line being written down: the next one waits for it, readers too.
+        self._writing: asyncio.Task | None = None
         self._home_id: str | None = None
         # One person, one member across channels: this channel's members that
         # are web members (channel id -> (web id, web name)); None = not read yet.
@@ -199,6 +207,7 @@ class CoordinatorRouter:
         # Members already looked at for the welcome question, and the questions being asked.
         self._welcomed: set[int] = set()
         self._welcomes: set[asyncio.Task] = set()
+        self._looks: set[asyncio.Task] = set()  # photos being judged (_start_look)
         # The kickoff running in the background, if any (one per group).
         self._kickoff: asyncio.Task | None = None
         # The reflection being built (it may ask the model for the week's topics).
@@ -219,9 +228,12 @@ class CoordinatorRouter:
                 listening=lambda: self.opener.listening,
                 # CS8: a fact the group is stuck on, looked up without being asked.
                 open_facts=OpenFactWriter(writer) if researcher is not None else None,
+                # CS9: one idea when the group says it is stuck.
+                ideas=IdeaWriter(writer),
                 researcher=researcher,
                 say=self._say,
                 activity=self._activity,
+                written=self._spoken.written if self._spoken is not None else None,
             )
             if proactive_writer is not None
             else None
@@ -310,8 +322,11 @@ class CoordinatorRouter:
         """Session worker: stop the timer and the opener, then close the Conversation as before."""
         await self.checkin_timer.close()
         await self.opener.close()
-        for task in list(self._welcomes):
+        for task in [*self._welcomes, *self._looks]:
             task.cancel()
+        await self._spoken_kept()
+        if self._spoken is not None:
+            self._spoken.close()
         self._leave_live()
         await self._conversation.close()
 
@@ -447,6 +462,42 @@ class CoordinatorRouter:
             return
         await self._load_identities()
         who = self._roster().get(self._as_web(speaker)) or name or "member"
+        if self._spoken is None:
+            await self._keep_spoken(speaker, who, text)
+            return
+        # The call goes on at once; the line is written down when corrected, at
+        # most a second later, and always after the one said before it.
+        corrected = self._spoken.start(text, names=list(self._roster().values()), context=self._spoken_context)
+        before = self._writing
+
+        async def write() -> None:
+            if before is not None:
+                await asyncio.gather(before, return_exceptions=True)
+            await self._keep_spoken(speaker, who, await corrected)
+
+        self._writing = asyncio.create_task(write())
+
+    async def _spoken_context(self) -> tuple[list[str], list[str]]:
+        """The group's own words and the last lines, for correcting what was heard."""
+        state = await self._store_now().load_state()
+        words = [t.title for t in state.tasks]
+        if state.charter is not None:
+            words += state.charter.deliverables
+        words += [m.title for m in state.milestones]
+        lines = [] if self._catchup is None else await self._catchup.recent_lines(self._conversation.conversation_id, limit=4)
+        return words, lines
+
+    async def _spoken_kept(self) -> None:
+        """Everything said so far is in the log: corrected if it comes back within a second, else as heard."""
+        writing = self._writing
+        if writing is None or writing.done():
+            return
+        await asyncio.wait({writing}, timeout=WAIT_SECONDS)
+        if not writing.done() and self._spoken is not None:
+            self._spoken.hurry()
+            await asyncio.wait({writing}, timeout=WAIT_SECONDS)
+
+    async def _keep_spoken(self, speaker: int, who: str, text: str) -> None:
         if self._catchup is not None:
             await self._catchup.remember(self._conversation.conversation_id, f"{who}{VOICE_MARK}", text, "")
         here = self._conversation.conversation_id
@@ -462,6 +513,7 @@ class CoordinatorRouter:
         if self._catchup is None:
             await self._notice(False, "The transcript is not available on this server.", message.request_id)
             return
+        await self._spoken_kept()
         minutes = message.args.get("minutes", 60)
         minutes = minutes if isinstance(minutes, int) and 1 <= minutes <= 24 * 60 else 60
         timed = await self._catchup.recent_timed(self._conversation.conversation_id, window=minutes * 60, limit=200)
@@ -547,6 +599,10 @@ class CoordinatorRouter:
                 await self._notice(True, "" if quiet else not_linked_yet(), request_id)
             elif message.command in ("planning", "checkin", "task", "milestone", "why", "ask"):
                 maybe = message.command == "ask" and message.args.get("maybe") is True
+                if message.command == "ask" and self.proactive is not None:
+                    quiet = quiet_request(str(message.args.get("question", "")))
+                    if quiet is not None:
+                        await self.proactive.set_quiet(quiet)  # R13; the answer itself goes on as usual
                 if message.command == "ask" and message.args.get("chat") is not True:
                     # Only a follow-up also goes on as user_text (the client sets
                     # args.chat), which mirrors it. Every other ask, sure or
@@ -585,6 +641,8 @@ class CoordinatorRouter:
                     await self._notice(True, "", request_id)
                 else:
                     await self._plan.handle(message)
+            elif message.command == "look":
+                self._start_look(message)
             elif message.command == "language":
                 await self._on_language(message)
             elif message.command == "charter":
@@ -618,6 +676,25 @@ class CoordinatorRouter:
         except Exception:
             await self._fail(message.event, request_id)
 
+    def _start_look(self, message) -> None:
+        """
+        A photo shared without calling Cadence: is it asked to look at it?
+        On its own, so the chat goes on meanwhile. Nothing is kept, shown or
+        copied to the other channels: the message goes on by its usual way.
+        """
+
+        async def judge() -> None:
+            try:
+                look = not await self._empty_channel() and await self._plan.asks_to_look(message)
+            except Exception:
+                logger.exception("%s could not judge a photo", self._conversation.conversation_id)
+                look = False
+            await self._outbound.put(CoordinatorNoticeMessage(ok=True, text="", request_id=message.request_id, look=look))
+
+        task = asyncio.create_task(judge())
+        self._looks.add(task)
+        task.add_done_callback(self._looks.discard)
+
     async def wait_for_background(self) -> None:
         """Wait for a running kickoff or proactive draft (used by tests and at shutdown)."""
         if self._kickoff is not None:
@@ -628,6 +705,8 @@ class CoordinatorRouter:
             await asyncio.gather(self._recapping, return_exceptions=True)
         if self._welcomes:
             await asyncio.gather(*self._welcomes, return_exceptions=True)
+        if self._looks:
+            await asyncio.gather(*self._looks, return_exceptions=True)
         if self.proactive is not None:
             await self.proactive.wait()
         await self._plan.wait()
@@ -1199,6 +1278,7 @@ class CoordinatorRouter:
         try:
             since = message.args.get("since")
             group = self._links.group(self._home()) if self._links is not None else [self._home()]
+            await self._spoken_kept()
             result = await self._catchup.build(
                 store=self._store_now(),
                 conversation_id=self._conversation.conversation_id,
@@ -1335,6 +1415,7 @@ class CoordinatorRouter:
     async def _recent_timed(self) -> list[tuple[float, str]]:
         # Three days: the CS6 question sees Cadence's earlier questions (to vary
         # its opening) and whether the task was discussed (CHAT_HOURS filters).
+        await self._spoken_kept()
         return await self._catchup.recent_timed(self._conversation.conversation_id, window=3 * 24 * 3600, limit=60)
 
     async def _recent_chat(self) -> list[str]:
@@ -1346,6 +1427,7 @@ class CoordinatorRouter:
         added from Discord, and asked on the web "someone was on Discord, who
         added a task?" Cadence could only say the chat showed no reply.
         """
+        await self._spoken_kept()
         here = self._conversation.conversation_id
         channels = self._links.group(self._home()) if self._links is not None else [here]
         if here not in channels:

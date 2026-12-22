@@ -33,6 +33,10 @@ RESEARCH_ROUNDS_ENV_VAR = "MUCA_WEB_RESEARCH_ROUNDS"
 RESEARCH_COMPLEX_ROUNDS_ENV_VAR = "MUCA_WEB_RESEARCH_COMPLEX_ROUNDS"
 MAX_RESEARCH_ROUNDS = 5
 TIMEZONE_ENV_VAR = "MUCA_COORDINATOR_TIMEZONE"
+# The small model that corrects what was said in the call (spoken_text.py). Not
+# set: the everyday summary model, if the server names one. "off": no correction.
+SPOKEN_ENV_VAR = "MUCA_COORDINATOR_SPOKEN_MODEL"
+SUMMARY_ENV_VAR = "MUCA_SUMMARY_MODEL"
 TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
 FALSE_WORDS = frozenset({"0", "false", "no", "off"})
 
@@ -44,6 +48,7 @@ class CoordinatorSettings:
     checkin_interval_seconds: float = 0.0
     writer_model: str = DEFAULT_WRITER_MODEL
     progress_checkins: bool = True
+    spoken_model: str = ""  # "" = spoken lines are kept as heard
     timezone: str = "Europe/Rome"
     web_research: bool = False
     research_model: str = DEFAULT_WRITER_MODEL
@@ -66,6 +71,7 @@ class CoordinatorSettings:
             research_rounds=_rounds(env.get(RESEARCH_ROUNDS_ENV_VAR, ""), 3),
             research_complex_rounds=_rounds(env.get(RESEARCH_COMPLEX_ROUNDS_ENV_VAR, ""), 5),
             progress_checkins=env.get(PROGRESS_ENV_VAR, "").strip().lower() not in FALSE_WORDS,
+            spoken_model=_spoken_model(env),
             timezone=env.get(TIMEZONE_ENV_VAR, "").strip() or "Europe/Rome",
             checkin_interval_seconds=max(0.0, float(checkin_hours) * 3600) if checkin_hours else 0.0,
             enabled=enabled,
@@ -73,6 +79,11 @@ class CoordinatorSettings:
                 float(ttl_hours) * 3600 if ttl_hours else DEFAULT_TTL_SECONDS
             ),
         )
+
+
+def _spoken_model(env: Mapping[str, str]) -> str:
+    model = env.get(SPOKEN_ENV_VAR, "").strip() or env.get(SUMMARY_ENV_VAR, "").strip()
+    return "" if model.lower() in FALSE_WORDS else model
 
 
 def _rounds(value: str, default: int) -> int:

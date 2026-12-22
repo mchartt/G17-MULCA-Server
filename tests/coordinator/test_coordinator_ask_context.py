@@ -99,3 +99,10 @@ async def test_an_empty_answer_to_a_direct_question_is_not_accepted(tmp_path):
     web, web_q = await open_web_space(group)
     notice = await ask(web, web_q, "Cadence, who owns the slides?")
     assert not notice.ok  # named directly: silence is not an answer
+
+
+def test_a_formula_gets_back_the_backslashes_json_took():
+    from muca_server.cognition.coordination.plan_writer import mend_latex
+
+    assert mend_latex("$\frac{a}{b} \times \beta$") == "$\\frac{a}{b} \\times \\beta$"
+    assert mend_latex("col\tvalue") == "col\tvalue"

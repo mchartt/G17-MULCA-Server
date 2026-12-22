@@ -112,6 +112,11 @@ class CoordinatorCommandMessage(CoordinatorIncomingMessage):
         "profile", "kickoff", "state", "planning", "checkin", "task", "why", "card",
         "link", "unlink", "catchup", "ask", "language", "charter", "milestone",
         "approach", "document", "reflection", "progress",
+        # "look" (additive, 22/12): a photo was shared without calling Cadence;
+        # args = {said, photos: [names], earlier?, after_cadence?}, never the
+        # picture. Answered with a notice whose `look` says whether the member
+        # asks Cadence to look at it: then the adapter sends "ask" with it.
+        "look",
         # "me": one person, one member across channels (router._on_me).
         "me",
         # "transcript": what was said in the group's voice call lately (router._on_transcript).
@@ -169,6 +174,8 @@ class CoordinatorNoticeMessage(OutgoingMessage):
     catchup: dict[str, Any] | None = None
     # Only for the "reflection" command (additive): the week's facts and topics.
     reflection: dict[str, Any] | None = None
+    # Only for the "look" command (additive).
+    look: bool | None = None
 
 
 class CoordinatorActivityMessage(OutgoingMessage):

@@ -21,8 +21,10 @@ from ..memory.sqlite import SqliteEpisodicStore, db_path_for
 from .catchup import CatchUp
 from .links import GroupLinks, LiveGroups
 from .proactive_writer import ProactiveWriter
+from .research_memory import ResearchMemory
 from .router import CoordinatorRouter
 from .settings import CoordinatorSettings
+from .spoken_text import SpokenText
 from .store import CoordinationStore
 from .web_research import COMPLEX, ORDINARY, SearchProvider, WebResearcher
 from .writer import ProposalWriter
@@ -55,6 +57,12 @@ def build_coordinator_factory(
 
     proactive_writer = ProactiveWriter(writer)
 
+    spoken = (
+        SpokenText(client, model=settings.spoken_model, record_cost=partial(record_cost, tracker=usage_tracker))
+        if settings.spoken_model
+        else None
+    )
+
     researcher = None
     if settings.web_research:
         from ...agents.openai.web_research import OpenAIResearchProvider
@@ -66,6 +74,7 @@ def build_coordinator_factory(
             ),
             ordinary=replace(ORDINARY, rounds=settings.research_rounds),
             complex_=replace(COMPLEX, rounds=settings.research_complex_rounds),
+            memory=ResearchMemory(db_dir),
         )
 
     def store_for(conversation_id: str) -> CoordinationStore:
@@ -92,6 +101,7 @@ def build_coordinator_factory(
             live=live,
             catchup=catchup,
             researcher=researcher,
+            spoken=spoken,
         )
         attach_proactive(conversation, router)
         return router

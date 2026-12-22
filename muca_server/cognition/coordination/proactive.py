@@ -57,6 +57,13 @@ rules 4.3 and 11, spec NFR3, GL4, GL10):
         answered "blu o verde?" in English, from the agent that cannot see
         the plan
 
+    R13 a member asked Cadence to be quiet (quiet.py): nothing unasked for two
+        hours, or until someone says it may speak again. It still answers
+        whoever calls it.
+
+CS9 (idea.py): one idea in the chat when the group says it is stuck. The rarest
+of all: besides R3 and R4, IDEA_MESSAGES and IDEA_SECONDS since the last idea.
+
 CS8 (open_fact.py) follows the same rules but posts a chat message instead of
 a card: a fact the group is stuck on, looked up on the web, with its sources.
 It is the least urgent draft (R2), and it waits for the long R3/R4 gaps.
@@ -82,6 +89,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from dataclasses import replace
 from collections.abc import Awaitable, Callable
 from datetime import date
 from enum import StrEnum
@@ -92,8 +100,10 @@ from .models import BlockerCertainty, BlockerPayload, Proposal, ProposalKind, Ta
 from .plan_writes import known_prerequisite, topic_key
 from .project_memory import RESEND_EVERY, project_memory
 from .proactive_writer import STRATEGY_KINDS, ChatLine, ProactiveDraft, ProactiveWriter
+from .idea import IDEA, IdeaWriter
 from .open_fact import OPEN_FACT, OpenFactWriter
 from .proposals import ProposalService
+from .quiet import QUIET_MARK, QUIET_SECONDS
 from .store import CoordinationStore
 from .web_research import Outcome, WebResearcher, is_italian, research_text
 
@@ -121,7 +131,12 @@ PRIORITY = {
     "cs5_owner_and_date": 1,
     "cs2_delegate_simple_task": 0,
     OPEN_FACT: 0,
+    IDEA: 0,
 }
+# CS9: an idea nobody asked for is welcome now and then, not as a habit.
+IDEA_MESSAGES = 20
+IDEA_SECONDS = 20 * 60
+IDEA_MARK = "proactive_idea"
 
 
 # The lab's strategies that answer a member with free text (R10).
@@ -161,9 +176,11 @@ class ProactiveBridge:
         answer: Callable[[int, str], bool] | None = None,
         name_of: Callable[[int], str | None] | None = None,
         open_facts: OpenFactWriter | None = None,
+        ideas: IdeaWriter | None = None,
         researcher: WebResearcher | None = None,
         say: Callable[[str], Awaitable[None]] | None = None,
         activity: Callable[[str, str], Awaitable[None]] | None = None,
+        written: Callable[[str], Awaitable[str]] | None = None,
     ) -> None:
         self._conversation = conversation
         # R11: hands a message to Cadence's ask (router); False = it could not take it.
@@ -183,9 +200,13 @@ class ProactiveBridge:
         self._count_mark = f"proactive:{getattr(conversation, 'conversation_id', '')}"
         # CS8: all four, or the strategy is not one of this bridge's.
         self._open_facts = open_facts
+        self._ideas = ideas  # CS9: with `say`, or the strategy is not one of this bridge's
+        self._last_idea: tuple[int, float] | None = None
+        self._quiet_until = 0.0  # R13
         self._researcher = researcher
         self._say = say
         self._activity = activity
+        self._written = written  # a spoken line as corrected (spoken_text.py)
         self._looked_up: set[str] = set()  # questions already looked up in this session
         self._today = today
         self._clock = clock
@@ -226,7 +247,8 @@ class ProactiveBridge:
         (its prompt fragment), handed to the card writer.
         """
         looks_up = strategy_id == OPEN_FACT and self._researcher is not None
-        if strategy_id not in STRATEGY_KINDS and not looks_up:
+        has_idea = strategy_id == IDEA and self._ideas is not None and self._say is not None
+        if strategy_id not in STRATEGY_KINDS and not looks_up and not has_idea:
             if strategy_id not in SOLICITED:
                 if self._group_turn():
                     logger.info(
@@ -269,9 +291,20 @@ class ProactiveBridge:
             for u in history[-CHAT_WINDOW:]
             if u.speaker_id != assistant_id and u.content.strip()
         ]
-        work = self._answer_open_fact if looks_up else partial(self._post, strategy_id)
-        self._task = asyncio.create_task(work(chat, message_count, reason))
+        if looks_up:
+            work = self._answer_open_fact
+        elif has_idea:
+            work = self._offer_idea
+        else:
+            work = partial(self._post, strategy_id)
+        self._task = asyncio.create_task(self._work(work, chat, message_count, reason))
         return Verdict.TAKEN
+
+    async def _work(self, work, chat: list[ChatLine], message_count: int, reason: str) -> None:
+        """Run a draft on the chat as written: spoken lines with the recogniser's mistakes corrected."""
+        if self._written is not None:
+            chat = [replace(line, text=await self._written(line.text)) for line in chat]
+        await work(chat, message_count, reason)
 
     def set_answer(self, answer: Callable[[int, str], bool] | None) -> None:
         """R11: the router gives the way to Cadence's ask once its commands exist."""
@@ -357,7 +390,16 @@ class ProactiveBridge:
             return "R2 a card draft is running"
         if self._listening():
             return "R8 the plan opener is listening"
+        if self._clock() < self._quiet_until:
+            return "R13 a member asked for quiet"
         return ""
+
+    async def set_quiet(self, quiet: bool) -> None:
+        """R13: a member asked Cadence to be quiet, or to speak again; for the whole group, kept across restarts."""
+        self._quiet_until = self._clock() + QUIET_SECONDS if quiet else 0.0
+        if quiet and self._task is not None and not self._task.done() and self._drafting is not None:
+            self._task.cancel()  # what was being written is no longer wanted
+        await self._store().save_mark(QUIET_MARK, 0, self._quiet_until)
 
     async def observer_note(self, message_count: int) -> str:
         """
@@ -397,6 +439,13 @@ class ProactiveBridge:
             shared = await store.mark("proactive")
             if shared is not None and (self._last_at is None or shared[1] > self._last_at):
                 self._last_at = shared[1]
+            quiet = await store.mark(QUIET_MARK)
+            self._quiet_until = quiet[1] if quiet is not None else 0.0
+            idea = await store.mark(IDEA_MARK)
+            if idea is not None:
+                # Another channel's idea counts for its time; the messages are this channel's own.
+                count = self._last_idea[0] if self._last_idea is not None else idea[0]
+                self._last_idea = (count, idea[1])
             if not self._mark_loaded:
                 self._mark_loaded = True
                 own = await store.mark(self._count_mark)
@@ -429,6 +478,12 @@ class ProactiveBridge:
             return "R2 a draft is already running"
         if self._listening():
             return "R8 the plan opener is listening for the group's answers"
+        if self._clock() < self._quiet_until:
+            return "R13 a member asked for quiet"
+        if strategy_id == IDEA and self._last_idea is not None:
+            count, at = self._last_idea
+            if self._clock() - at < IDEA_SECONDS or 0 <= message_count - count < IDEA_MESSAGES:
+                return "CS9 an idea was offered a short while ago"
         stated = strategy_id in STATED_NEEDS
         messages = STATED_MESSAGES_BETWEEN if stated else MIN_MESSAGES_BETWEEN
         seconds = STATED_SECONDS_BETWEEN if stated else MIN_SECONDS_BETWEEN
@@ -498,6 +553,30 @@ class ProactiveBridge:
         await store.save_mark("proactive", self._last_count, self._last_at)
         await store.save_mark(self._count_mark, self._last_count, self._last_at)
 
+    async def _offer_idea(self, chat: list[ChatLine], message_count: int, noticed: str = "") -> None:
+        """CS9: say one idea in the chat, or stay silent. Nothing is saved; a more urgent card replaces it (R2)."""
+        conversation_id = self._conversation.conversation_id
+        self._drafting = IDEA
+        try:
+            store = self._store()
+            idea = await self._ideas.draft(chat=chat, state=await store.load_state(), today=self._today(), noticed=noticed)
+            if idea is None:
+                logger.info("%s coordinator: the group needs no idea, staying silent", conversation_id)
+                return
+            self._drafting = None  # from here on it is posted, never replaced
+            await self._mark_posted(store, message_count)
+            self._last_idea = (message_count, self._clock())
+            await store.save_mark(IDEA_MARK, *self._last_idea)
+            await self._say(f"{idea.reason}\n\n{idea.text}")
+        except asyncio.CancelledError:
+            logger.info("%s coordinator: the idea was replaced or no longer wanted", conversation_id)
+            raise
+        except Exception:
+            logger.exception("%s coordinator failed on %s", conversation_id, IDEA)
+        finally:
+            if self._drafting == IDEA:
+                self._drafting = None
+
     async def _answer_open_fact(self, chat: list[ChatLine], message_count: int, noticed: str = "") -> None:
         """
         CS8: look the open fact up and say it in the chat, or stay silent. The
@@ -526,13 +605,15 @@ class ProactiveBridge:
                 return
             self._looked_up.add(key)
             language = {"it": "Italian", "en": "English"}.get(state.language, fact.request.language)
-            await self._activity("searching", "")
-            try:
-                found = await self._researcher.run(
-                    fact.request.question, complex_=fact.request.complex_, today=self._today(), language=language
-                )
-            finally:
-                await self._activity("idle", "")
+            found = await self._researcher.recall(fact.request.question, language=language)
+            if found is None:
+                await self._activity("searching", "")
+                try:
+                    found = await self._researcher.run(
+                        fact.request.question, complex_=fact.request.complex_, today=self._today(), language=language
+                    )
+                finally:
+                    await self._activity("idle", "")
             if found.outcome is not Outcome.ANSWERED:
                 logger.info("%s coordinator: open fact %s, staying silent", conversation_id, found.outcome.value)
                 return
