@@ -26,7 +26,7 @@ trigger_description: >
   reasons or health (never ask about them); complaints about a person; a
   blocker the group has just discussed and resolved; two tasks that merely
   sound related but nothing in the chat or the plan says one needs the other.
-cooldown_messages: 10
+cooldown_messages: 2
 trigger_variables: []
 prompt_template: |
   A member is blocked or waiting on other work. {prompt_fragment}

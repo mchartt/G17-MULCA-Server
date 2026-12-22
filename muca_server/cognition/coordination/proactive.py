@@ -23,7 +23,8 @@ rules 4.3 and 11, spec NFR3, GL4, GL10):
         the data for the RASD" be dropped 7 s later)
     R3  at least MIN_MESSAGES_BETWEEN messages since the last proactive card
     R4  at least MIN_SECONDS_BETWEEN since the last proactive card
-    R5  never right after the agent's own message (no two in a row)
+    R5  never right after the agent's own message (no two in a row), except for
+        STATED_NEEDS: the member who wrote in between has just said the need
     R6  "Not now": a silenced (strategy, topic) never gets a card (checked
         after the draft, when the topic is known)
     R7  CS5: no card for a task the plan already shows with an owner;
@@ -87,7 +88,10 @@ R3 and R4 count only cards actually posted: a draft that fails or is
 dropped does not silence the group. Their marker is saved in the group's
 SQLite file (store.save_mark("proactive", ...)) and read back on the first offer of
 a new session, so a server restart does not reset them. The policy's own cooldown
-(`cooldown_messages` in the strategy YAML) still applies on top.
+(`cooldown_messages` in the strategy YAML) still applies on top, and it counts
+every draft, posted or not. For STATED_NEEDS it is therefore as short as R3: at
+10 messages it kept silent what R3 let through (live, 22/12: a second agreed
+job with nobody on it, five messages after the first one's card, got nothing).
 
 Linked groups (links.py): several channels share one project, and each has
 its own bridge. The group must still get one unsolicited card at a time, so:
@@ -547,13 +551,16 @@ class ProactiveBridge:
             messages, seconds = BLOCKER_MESSAGES_BETWEEN, BLOCKER_SECONDS_BETWEEN
         elif strategy_id in STATED_NEEDS:
             messages, seconds = STATED_MESSAGES_BETWEEN, STATED_SECONDS_BETWEEN
-        if self._last_count is not None and message_count - self._last_count < messages:
+        # Below 0: the session was rebuilt and counts from the start again; R4 still holds.
+        if self._last_count is not None and 0 <= message_count - self._last_count < messages:
             return "R3 too few messages since the last card"
         if self._last_at is not None and self._clock() - self._last_at < seconds:
             return "R4 too little time since the last card"
-        if len(history) >= 2 and history[-2].speaker_id == assistant_id:
+        if strategy_id not in STATED_NEEDS and len(history) >= 2 and history[-2].speaker_id == assistant_id:
             # history[-1] is the message being judged; the one before it is
             # the agent's own: a card now would be two agent messages in a row.
+            # Not for what the member just stated: said once, right after an
+            # answer to somebody else, it was lost for good (live, 22/12).
             return "R5 the agent spoke last"
         return ""
 

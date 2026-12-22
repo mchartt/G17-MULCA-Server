@@ -17,7 +17,7 @@ trigger_description: >
   "gli do un'occhiata stasera", "domani provo a sistemare la navbar"): it
   has an owner (the speaker) and needs no card; vague wishes with no concrete result; jokes; work outside the
   project; a task the Project memory already shows with an owner and a date.
-cooldown_messages: 10
+cooldown_messages: 4
 trigger_variables: []
 prompt_template: |
   An agreed action has no owner or no date. {prompt_fragment}

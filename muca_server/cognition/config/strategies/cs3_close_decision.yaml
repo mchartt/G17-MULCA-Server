@@ -14,7 +14,7 @@ trigger_description: >
   with X"); a simple task that one person could do alone (that is a
   delegation); disagreement about people rather than options; a choice
   outside the project.
-cooldown_messages: 10
+cooldown_messages: 4
 trigger_variables: []
 prompt_template: |
   A decision is going in circles. {prompt_fragment}
