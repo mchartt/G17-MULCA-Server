@@ -577,12 +577,14 @@ Evidence and runs: `CONVERSATION_EVAL.md`.
   - R9 wider: the same work, in another card type or in other words, is not
     asked twice; a refused card does not come back for 24 hours.
   - R13: a request to stay quiet, in plain words, is obeyed.
-  - R14: a card or an idea waits 25 s for the group to answer by itself. If
+  - R14: a card or an idea nobody asked for comes after 8 s of silence, so
+    the group can answer by itself (25 s at first: too slow for the team).
+    The card is written during the pause. If
     people write meanwhile, the draft is made again; after three drafts on
     the same open discussion it is let go. A stated blocker does not wait.
   - R15: at most two unasked cards wait for an answer (blockers excepted).
-- **Cost of the choice:** every unasked card comes at least 25 s after the
-  message that caused it.
+- **Cost of the choice:** every unasked card comes at least 8 s after the
+  message that caused it. A card a member asks for never waits.
 - **CS9 (`idea.py`):** one idea when the group says it is stuck.
 - **Photos:** Cadence also looks at a photo when the words around it ask for
   it without its name (`look`). An unclear case is left alone.
