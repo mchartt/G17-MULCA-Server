@@ -107,6 +107,7 @@ wins; every later click is refused and every channel gets the updated card.
 |---|---|---|
 | `coordinator_proposal` | `proposal`: `proposal_id`, `kind` (`charter` \| `task_owner` \| `delegation` \| `decision`), `status` (`pending` \| `applied` \| `rejected` \| `expired` \| `snoozed`), `payload`, `rationale`, `origin_channel` (`group` for proactive cards: show it in every channel), `created_at`, `expires_at`, `resolved_by`, `resolved_at` | A card to draw, or a new status for one already drawn. A `charter` payload has `goal`, `deliverables` (list), `milestones` (list of `title`, `due_date` ISO date or null). Proactive payloads (below) have a `context`: `strategy_id`, `topic`, `evidence` (list of `speaker`, `text`, `at_ms`), shown under "Why?". |
 | `coordinator_state` | `state`: `charter`, `members`, `milestones`, `tasks` (each with `depends_on` and `dependency_sources`: where each link came from), `decisions`; `requestId` | The whole project state, after a change or when asked. |
+| `coordinator_activity` | `state` (`searching`, `idle`), `requestId` | What Cadence is doing now: `searching` while it looks something up on the web, always followed by one `idle`. A client may ignore it. |
 | `coordinator_notice` | `ok`, `text`, `requestId` | A short answer to a command or a click: done, or why not. |
 
 Proactive cards (M3), posted by the coordinator on its own when a strategy

@@ -93,10 +93,13 @@ COORDINATOR_STRATEGY_IDS = [
     "cs7_blockers_dependencies",
     "cs3_reopened_decision",
 ]
+# Added too when web research is on (MUCA_COORDINATOR_WEB_RESEARCH): answered
+# with a sourced chat message, not a card (cognition/coordination/open_fact.py).
+RESEARCH_STRATEGY_IDS = ["cs8_open_fact"]
 ASSISTANT_NAME = "MULCA"
 
 
-def ambient_strategy_ids(coordinator_enabled: bool) -> list[str]:
+def ambient_strategy_ids(coordinator_enabled: bool, web_research: bool = False) -> list[str]:
     """
     The catalog the intervention agent picks from in an ambient conversation.
 
@@ -112,7 +115,7 @@ def ambient_strategy_ids(coordinator_enabled: bool) -> list[str]:
     if not coordinator_enabled:
         return list(ACTIVE_STRATEGY_IDS)
     solicited = [sid for sid in ACTIVE_STRATEGY_IDS if sid not in PROACTIVE_STRATEGY_IDS]
-    return solicited + COORDINATOR_STRATEGY_IDS
+    return solicited + COORDINATOR_STRATEGY_IDS + (RESEARCH_STRATEGY_IDS if web_research else [])
 
 # "ambient": every turn is judged, as above. "toggle"/
 # "transcribe": the intervention agent is only consulted inside a window
@@ -167,8 +170,13 @@ def build_app():
     client = build_openai_client(os.environ)
     coordinator_settings = CoordinatorSettings.from_env(os.environ)
     logger.info("Group Coordinator: %s", "on" if coordinator_settings.enabled else "off")
+    logger.info("Web research: %s", "on" if coordinator_settings.web_research else "off")
     coordinator_ids = COORDINATOR_STRATEGY_IDS if coordinator_settings.enabled else []
-    strategy_store = load_strategy_store(ambient_strategy_ids(coordinator_settings.enabled))
+    if coordinator_settings.web_research:
+        coordinator_ids = coordinator_ids + RESEARCH_STRATEGY_IDS
+    strategy_store = load_strategy_store(
+        ambient_strategy_ids(coordinator_settings.enabled, coordinator_settings.web_research)
+    )
     non_ambient_strategy_store = load_strategy_store(
         [sid for sid in ACTIVE_STRATEGY_IDS if sid not in PROACTIVE_STRATEGY_IDS]
         + ["always_reply"]

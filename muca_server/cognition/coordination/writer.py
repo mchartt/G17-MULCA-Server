@@ -31,6 +31,9 @@ DEFAULT_WRITER_MODEL = "gpt-4o"
 ATTEMPTS = 2  # first try + one retry
 # Per call: without it the SDK waits up to 10 minutes (and retries itself).
 CALL_TIMEOUT_SECONDS = 30
+# Reading whole files and pictures takes longer; two tries stay under the
+# three minutes the channels wait for a late answer.
+FILES_TIMEOUT_SECONDS = 75
 # Project rule 11: an unsolicited message gives its reason in at most 60 words.
 MAX_RATIONALE_WORDS = 60
 MAX_RATIONALE_CHARS = 500  # same limit as Proposal.rationale
@@ -152,11 +155,13 @@ class ProposalWriter:
                 logger.exception("Charter draft call failed (attempt %d)", attempt)
         return None
 
-    async def call_json(self, system: str, user: str, schema: dict[str, Any]) -> dict:
+    async def call_json(self, system: str, user: str | list[dict[str, Any]], schema: dict[str, Any], *,
+                        timeout: float = CALL_TIMEOUT_SECONDS) -> dict:
         """
         One Chat Completions call with a strict JSON schema; returns the parsed
         JSON (not yet validated). Shared with proactive_writer.py, so every
-        coordinator call has the same timeout and cost recording.
+        coordinator call has the same timeout and cost recording. `user` is
+        text, or text and pictures (attached_files.with_pictures).
         """
         if self._language is not None:
             rule = language_rule(await self._language())
@@ -169,7 +174,7 @@ class ProposalWriter:
                 {"role": "user", "content": user},
             ],
             response_format={"type": "json_schema", "json_schema": schema},
-            timeout=CALL_TIMEOUT_SECONDS,
+            timeout=timeout,
         )
         usage = getattr(response, "usage", None)
         if usage is not None and self._record_cost is not None:

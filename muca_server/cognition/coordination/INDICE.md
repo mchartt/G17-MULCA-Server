@@ -48,6 +48,9 @@ group member applies it, inside one database transaction.
 | `checkin.py` | 90 | M4: plan against reality, computed in code (late, blocked, due soon, no owner, milestone, dependency). |
 | `plan_writer.py` | 230 | M4: model drafts for /planning, /checkin options, answers to "why did we decide X?" with the decisions they rest on, and answers to "@coordinator ...?" from the saved tasks, milestones and decisions. |
 | `plan_commands.py` | 175 | M4: the commands planning, checkin, task, why, ask (one model command at a time, in the background). |
+| `web_research.py` | 380 | Web research: what may leave the server (`private_reason`), the bounded loop (`WebResearcher`), the check that every cited page was really returned (`check_findings`), and the message with its sources. No model code: the provider is `agents/openai/web_research.py`. |
+| `open_fact.py` | 130 | CS8: an outside fact the group is stuck on, looked up without being asked; every doubt ends in silence. |
+| `attached_files.py` | 200 | Files shared in the chat: read against the plan, kept as documents, their changes proposed as cards. |
 | `router.py` | 271 | Receives the coordinator messages of one session and answers them. |
 | `settings.py` | 50 | The on/off switch, the proposal lifetime, the timed check-in interval and the text model, from the environment. |
 | `card_requests.py` | 60 | Helpful (feedback on a proactive card, FR21) and the `card` command (a card sent back to the asker). No model, no state change. |

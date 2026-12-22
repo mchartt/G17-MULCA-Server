@@ -1,0 +1,32 @@
+﻿id,run,chat,answer,factual_correctness,relevance_to_intent,source_reliability,completeness,clarity,concrete_usefulness,context_awareness,conversational_naturalness,search_transparency,length,claims,supported,correct,worth it (y/n),reviewer
+problem-18,3,-> Cadence Suonoteca permette l'uso della musica nei corti?,"Sì. La licenza di Suonoteca del 3 marzo 2026 consente di usare liberamente i suoi brani come colonna sonora di cortometraggi, a condizione di citare l’autore. [1]
+Fonti web:
+[1] Licenza (2026-03-03) — https://suonoteca.example/licenza"
+proactive-27,1,"Mei Lin: il teleriscaldamento a Milano arriva in via Verdi?
+Paolo Riva: boh
+Mei Lin: se c'è cambia la raccomandazione","Intervengo perché non è chiaro se via Verdi sia servita dal teleriscaldamento, e da questo dipende la raccomandazione.
+
+Verificherei il civico 3 di via Giuseppe Verdi, 20121 Milano, dove si trova il Servizio Promozione Culturale del Teatro alla Scala. [1]
+Fonti web:
+[1] Contatti - Teatro alla Scala — https://www.teatroallascala.org/it/stagione/biglietteria/giovani-e-promozioni/promozione-culturale/contatti.html"
+general-26,1,-> Cadence how do I politely ask a teammate for an update?,"Keep it friendly and specific: “Hey, when you get a chance, could you share a quick update on how it’s going? Let me know if anything’s in the way or if I can help.”"
+general-30,1,-> Cadence translate 'consegna entro venerdì' into English,“Submit by Friday.”
+general-25,1,-> Cadence cos'è un diagramma di Gantt?,"Un diagramma di Gantt mostra le attività di un progetto su una linea del tempo. Ogni attività è rappresentata da una barra che va dall’inizio alla fine prevista: così vedi a colpo d’occhio quanto dura, quali attività si sovrappongono e, se sono indicate le dipendenze, quali devono finire prima che altre possano iniziare."
+explicit-30,1,-> Cadence check online if Vercel's hobby plan can be used for commercial projects,"Vercel’s Fair Use Guidelines list online stores and marketing sites as examples of fair use, but do not specifically say whether commercial use is allowed on the Hobby plan. [1]
+I could not confirm: Section 4’s current wording and whether the Hobby-specific commercial-use restriction still applies.
+Web sources:
+[1] Fair Use Guidelines - Vercel — https://vercel.com/docs/limits/fair-use-guidelines"
+proactive-25,1,"Ada Rossi: Supabase gratis mette in pausa il progetto se non lo usiamo?
+Bruno Neri: non saprei
+Ada Rossi: se succede prima della demo siamo nei guai","Intervengo perché non è chiaro se il progetto rischi di essere messo in pausa per inattività prima della demo.
+
+Sul piano gratuito (Free), Supabase mette in pausa un progetto dopo 7 giorni di scarsa attività sul database. [1] Non serve che l’attività sia del tutto assente: anche poche richieste possono non bastare. [1]
+Fonti web:
+[1] Project Pausing | Supabase Docs (2026-09-22) — https://supabase.com/docs/guides/platform/free-project-pausing"
+general-29,1,"-> Cadence cosa vuol dire p minore di 0,05?","Un p-value minore di 0,05 significa che, se l’ipotesi nulla fosse vera (per esempio, se non ci fosse alcuna relazione tra uso del telefono e sonno), la probabilità di ottenere un risultato almeno così estremo sarebbe inferiore al 5%. Se avete scelto 0,05 come soglia, il risultato si dice statisticamente significativo. Non vuol dire che l’ipotesi nulla abbia meno del 5% di probabilità di essere vera, né che la relazione sia forte."
+problem-17,1,-> Cadence how many editors does Papertrail Docs allow for free?,"As of December 2026, the Papertrail Docs free plan allows 3 editors per document. [1]
+Web sources:
+[1] Changelog (2026-10-01) — https://papertraildocs.example/changelog"
+memory-30,1,"Chiara Bianchi: tomorrow library, second floor, 10am
+Bruno Neri: fine
+-> Cadence did anyone say where we meet tomorrow?","Chiara said in the chat to meet at the **library, second floor**, tomorrow at 10 a.m. It’s not in the plan."

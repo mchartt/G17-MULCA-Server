@@ -54,12 +54,14 @@ from pydantic import ValidationError
 from ...protocol.coordinator import (
     CoordinatorCommandMessage,
     CoordinatorMirrorMessage,
+    CoordinatorActivityMessage,
     CoordinatorNoticeMessage,
     CoordinatorProposalMessage,
     CoordinatorStateMessage,
     ProposalResponseMessage,
 )
 from ...protocol.outgoing import AssistantTextMessage
+from .attached_files import PASTED
 from .card_requests import CardRequests
 from .catchup import CatchUp, channel_of, summary_line
 from .checkin_timer import CheckinTimer
@@ -79,6 +81,7 @@ from .models import (
 )
 from .opener import PlanOpener, is_question
 from .plan_commands import PlanCommands, asked_rationale
+from .open_fact import OpenFactWriter
 from .plan_writer import PlanWriter, plan_lines
 from .plan_writes import topic_key
 from .progress import ProgressMonitor, timezone_from
@@ -88,6 +91,7 @@ from .wording import italian, localize
 from .proposals import ProposalService, new_id
 from .reflection import build_reflection, week_of
 from .store import CoordinationStore
+from .web_research import WebResearcher
 from .writer import LANGUAGES, MAX_RATIONALE_CHARS, ProposalWriter
 
 # How a spoken line is marked in a channel's log: "Ada (voice): ..." (see _on_voice).
@@ -140,6 +144,7 @@ def not_linked_yet() -> str:
     return "This channel is not linked to your group's space yet. " + kickoff_on_web()
 
 
+MAX_PLACE_CHARS = 100  # a channel's or a server's name (Discord and Slack allow at most this)
 WELCOME_DELAY_SECONDS = 12.0  # after the member's first message: Cadence's answer to it comes first
 KICKOFF_RUNNING = "A kickoff is already running for this group: its card will appear here."
 
@@ -161,6 +166,7 @@ class CoordinatorRouter:
         catchup: CatchUp | None = None,
         progress_checkins: bool = False,
         timezone: str = "",
+        researcher: WebResearcher | None = None,
     ) -> None:
         # Set first: __getattr__ below reads it.
         self._conversation = conversation
@@ -211,12 +217,17 @@ class CoordinatorRouter:
                 today=today,
                 # R8: no proactive card while the opener collects the group's answers.
                 listening=lambda: self.opener.listening,
+                # CS8: a fact the group is stuck on, looked up without being asked.
+                open_facts=OpenFactWriter(writer) if researcher is not None else None,
+                researcher=researcher,
+                say=self._say,
+                activity=self._activity,
             )
             if proactive_writer is not None
             else None
         )
         # M4: planning, checkin, task, why (plan_commands.py).
-        plan_writer = PlanWriter(writer)
+        plan_writer = PlanWriter(writer, research=researcher is not None)
         self._plan = PlanCommands(
             participants=self._roster,
             store=self._store_now,
@@ -231,6 +242,10 @@ class CoordinatorRouter:
             remember=self._remember if catchup is not None else None,
             answered=self._mirror_cadence,
             silent=self._ask_stayed_silent,
+            researcher=researcher,
+            activity=self._activity,
+            keep_document=self._keep_shared,
+            charter_from=self._charter_from_file,
         )
         if self.proactive is not None:
             # R11: what the lab's agent would answer in the group chat, Cadence answers.
@@ -527,8 +542,9 @@ class CoordinatorRouter:
             elif message.command in ("planning", "checkin", "task", "milestone", "why", "ask") and await self._empty_channel():
                 # Nothing to plan or answer from: say how to link, no model call.
                 # A "maybe" (the name mid-sentence) stays silent.
-                maybe = message.command == "ask" and message.args.get("maybe") is True
-                await self._notice(True, "" if maybe else not_linked_yet(), request_id)
+                # So does a file shared without calling Cadence (args.unasked).
+                quiet = message.command == "ask" and (message.args.get("maybe") is True or message.args.get("unasked") is True)
+                await self._notice(True, "" if quiet else not_linked_yet(), request_id)
             elif message.command in ("planning", "checkin", "task", "milestone", "why", "ask"):
                 maybe = message.command == "ask" and message.args.get("maybe") is True
                 if message.command == "ask" and message.args.get("chat") is not True:
@@ -577,6 +593,10 @@ class CoordinatorRouter:
                 await self._on_link(message)
             elif message.command == "unlink":
                 await self._on_unlink(message)
+            elif message.command == "place":
+                if self._name_channel(message):
+                    await self._send_state("")
+                await self._notice(True, "", request_id)
             elif message.command == "catchup":
                 await self._on_catchup(message)
             elif message.command == "transcript":
@@ -684,6 +704,35 @@ class CoordinatorRouter:
         await store.add_document(new_id(), name, text, member_id, time.time())
         return ""
 
+    async def _keep_shared(self, name: str, text: str, member_id: int) -> str:
+        """
+        A file shared in the chat, kept as a document ("" or why not). The same
+        name again is a new version and takes the older one's place, except
+        Discord's "message.txt", the name of every long paste.
+        """
+        if name == PASTED:
+            taken = {d.name for d in (await self._store_now().load_state()).documents}
+            number = 2
+            while name in taken:
+                name, number = f"message ({number}).txt", number + 1
+        elif await self._store_now().replace_document(new_id(), name, text, member_id, time.time()):
+            await self._send_state("")
+            return ""
+        refused = await self._keep_document(name, text, member_id)
+        if not refused:
+            await self._send_state("")
+        return refused
+
+    async def _charter_from_file(self, member_id: int, text: str, channel: str) -> bool:
+        """The assignment shared in the chat of a project with no goal yet: its charter card, as with a kickoff."""
+        if self._kickoff is not None and not self._kickoff.done():
+            return False
+        draft = await self._writer.draft_charter(text, today=self._today())
+        if draft is None:
+            return False
+        await self._post_charter(draft, member_id, channel)
+        return True
+
     async def _on_document(self, message: CoordinatorCommandMessage) -> None:
         """
         A member adds or removes a document Cadence reads as project context
@@ -775,21 +824,24 @@ class CoordinatorRouter:
         except Exception:
             await self._fail(message.event, message.request_id)
 
-    async def _on_kickoff(self, message: CoordinatorCommandMessage, text: str) -> None:
-        draft = await self._writer.draft_charter(text, today=self._today())
-        if draft is None:
-            await self._notice(False, UNAVAILABLE, message.request_id)
-            return
+    async def _post_charter(self, draft, member_id: int, channel: str) -> None:
         # A member started the kickoff: the card says who asked, not "Stepping in because".
-        asker = self._roster().get(message.member_id, "")
+        asker = self._roster().get(member_id, "")
         it = italian(await self._store_now().setting("language"), draft.rationale)
         proposal = await self._service().create(
             ProposalKind.CHARTER,
             draft.payload,
             rationale=asked_rationale(draft.rationale, asker, it),
-            origin_channel=message.channel,
+            origin_channel=channel,
         )
         await self._send_proposal(proposal)
+
+    async def _on_kickoff(self, message: CoordinatorCommandMessage, text: str) -> None:
+        draft = await self._writer.draft_charter(text, today=self._today())
+        if draft is None:
+            await self._notice(False, UNAVAILABLE, message.request_id)
+            return
+        await self._post_charter(draft, message.member_id, message.channel)
         await self._notice(
             True,
             "Charter card posted: any member can confirm or reject it.",
@@ -824,7 +876,7 @@ class CoordinatorRouter:
             if proposal is not None and proposal.kind is ProposalKind.BLOCKER and proposal.status is ProposalStatus.APPLIED:
                 # A confirmed dependency can add tasks nobody owns: ask who takes them, with a card.
                 added = [t.task_id for t in (await self._store_now().load_state()).tasks if t.task_id not in before]
-                self._plan.suggest_owners(added, message.channel)
+                self._plan.suggest_owners(added, message.channel, evidence=proposal.payload["context"]["evidence"])
 
     async def _on_approach(self, message: CoordinatorCommandMessage) -> None:
         """"Plan together": ask how the group plans the work, now (a member's action)."""
@@ -963,6 +1015,7 @@ class CoordinatorRouter:
         if self._links is None:
             await self._notice(False, "Linking channels is not available on this server.", message.request_id)
             return
+        left = self._peers()  # the group it was linked to before, if any
         try:
             home = self._links.link(
                 self._conversation.conversation_id,
@@ -972,6 +1025,7 @@ class CoordinatorRouter:
         except LinkError as exc:
             await self._notice(False, str(exc), message.request_id)
             return
+        self._name_channel(message)
         self._rehome()
         logger.info("%s linked to %s", self._conversation.conversation_id, home)
         await self._notice(
@@ -985,6 +1039,18 @@ class CoordinatorRouter:
             message.request_id,
         )
         await self._send_state(message.request_id)
+        if left and left[0]._home() != self._home():  # moved to another space: the old one no longer lists it
+            await left[0]._send_state("")
+
+    def _name_channel(self, message: CoordinatorCommandMessage) -> bool:
+        """
+        Keep what this linked channel is called, for the web app's list of
+        linked channels. True when it changed (a new link, or a renamed channel).
+        """
+        name, server = (str(message.args.get(key) or "").strip()[:MAX_PLACE_CHARS] for key in ("name", "server"))
+        if self._links is None or not name:
+            return False
+        return self._links.rename(self._conversation.conversation_id, name, server)
 
     async def _on_me(self, message: CoordinatorCommandMessage) -> None:
         """
@@ -1084,6 +1150,7 @@ class CoordinatorRouter:
         await self._send_state(request_id)
 
     async def _on_unlink(self, message: CoordinatorCommandMessage) -> None:
+        left = self._peers()
         if self._links is None or self._links.unlink(self._conversation.conversation_id) is None:
             await self._notice(False, "This channel is not linked to a web space.", message.request_id)
             return
@@ -1094,6 +1161,8 @@ class CoordinatorRouter:
             message.request_id,
         )
         await self._send_state(message.request_id)
+        if left:  # the group this channel left no longer lists it (it reaches all of them)
+            await left[0]._send_state("")
 
     async def _on_catchup(self, message: CoordinatorCommandMessage) -> None:
         if self._catchup is None:
@@ -1332,6 +1401,8 @@ class CoordinatorRouter:
     async def _send_state(self, request_id: str) -> None:
         state = (await self._store_now().load_state()).to_wire()
         state["names"] = self._names()
+        # The Discord and Slack channels linked to this project (additive).
+        state["channels"] = self._links.channels(self._home()) if self._links is not None else []
         await self._outbound.put(CoordinatorStateMessage(state=state, request_id=request_id))
         # Linked channels follow the same state (they did not ask: no request id).
         for peer in self._peers():
@@ -1343,6 +1414,9 @@ class CoordinatorRouter:
         await self._outbound.put(CoordinatorProposalMessage(proposal=wire))
         for peer in self._peers():
             await peer._outbound.put(CoordinatorProposalMessage(proposal=wire))
+
+    async def _activity(self, state: str, request_id: str) -> None:
+        await self._outbound.put(CoordinatorActivityMessage(state=state, request_id=request_id))
 
     async def _notice(self, ok: bool, text: str, request_id: str, proposal: dict | None = None) -> None:
         await self._outbound.put(

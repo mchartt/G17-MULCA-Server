@@ -19,7 +19,13 @@ PlanCommands: the M4 commands of one group session, used by router.py.
               with the decisions it rests on as the source
     ask       args.question -> PlanWriter answers from the saved tasks,
               milestones and decisions, each named as the source; when none
-              of them answers, the server says so (spec: "@coordinator")
+              of them answers, the server says so (spec: "@coordinator").
+              When the answer needs a fact from outside the project, Cadence
+              looks it up on the web by itself (web_research.py), if the server
+              has web research on
+              With args.files (files shared in the chat, attached_files.py):
+              they are read against the plan, kept as documents, and what they
+              change becomes cards
 
 After tasks are added (by hand, or a confirmed plan card) the coordinator looks
 for a likely dependency in the background (`suggest_dependencies`): a CS7
@@ -59,15 +65,18 @@ from .models import (
     PlanPayload,
     ProactiveContext,
     ProposalKind,
+    TaskAssignmentPayload,
     TaskStatus,
 )
 from .plan_writes import topic_key
 from .ask_action import AskAction
 from .ask_cards import DEPENDENCY_STRATEGY, action_draft, card_line
-from .plan_writer import AskAnswer, PlanWriter, WhyAnswer
+from .attached_files import AttachedFile, attached_files, file_notes, with_read_text
+from .plan_writer import AskAnswer, PlanWriter, ResearchRequest, WhyAnswer
 from .proposals import ProposalService, new_id
 from .writer import MAX_RATIONALE_CHARS, check_rationale
-from .wording import italian, localize, sources_label
+from .web_research import WebResearcher, is_italian, research_text
+from .wording import italian, localize, sources_label, written_in_italian
 from .store import CoordinationStore, DependencyError
 
 logger = logging.getLogger(__name__)
@@ -81,6 +90,7 @@ BUSY = "The coordinator is already working on a request for this group: its answ
 FOCUS_SECONDS = 30 * 60
 MAX_TASKS_TEXT = 4000
 MAX_QUESTION = 500
+MAX_RESEARCHES = 2  # at once per group: the others wait their turn
 NOT_SAVED = (
     "Nothing saved answers this. I can only read the plan, the milestones and the decisions the group confirmed."
 )
@@ -103,7 +113,11 @@ class PlanCommands:
         remember: Callable[[int, str, str], Awaitable[None]] | None = None,
         answered: Callable[[str], Awaitable[None]] | None = None,
         silent: Callable[[str], Awaitable[None]] | None = None,
+        keep_document: Callable[[str, str, int], Awaitable[str]] | None = None,
+        charter_from: Callable[[int, str, str], Awaitable[bool]] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        researcher: WebResearcher | None = None,
+        activity: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._participants = participants
         self._store = store
@@ -120,6 +134,10 @@ class PlanCommands:
         self._remember = remember
         self._answered = answered
         self._silent = silent
+        # Files shared in the chat: keep one as a document ("" or why not), and
+        # draft the charter card from one that is the project's assignment.
+        self._keep_document = keep_document
+        self._charter_from = charter_from
         self._task: asyncio.Task | None = None
         self._dependencies: asyncio.Task | None = None
         self._owners: asyncio.Task | None = None
@@ -130,6 +148,10 @@ class PlanCommands:
         # answers never read or draft cards from a half-updated plan.
         self._ask_lock = asyncio.Lock()
         self._asks: set[asyncio.Task] = set()
+        # Web research: the loop, and the "searching the web" line of the clients.
+        self._researcher = researcher
+        self._activity = activity
+        self._research_slots = asyncio.Semaphore(MAX_RESEARCHES)
         # The task each member was last talking about with Cadence, by task id
         # (never a title): "sono al 30%" after "Frontend Application" needs no
         # new question. Per member, in this session only, for FOCUS_SECONDS.
@@ -184,20 +206,25 @@ class PlanCommands:
         if self._dependencies is not None:
             await asyncio.gather(self._dependencies, return_exceptions=True)
 
-    def suggest_owners(self, new_ids: list[str], channel: str) -> None:
+    def suggest_owners(self, new_ids: list[str], channel: str, *, evidence: list[dict] = ()) -> None:
         """
         A confirmed dependency card can add tasks nobody owns (the task that
         waits, the work it waits on). They stay unassigned, and Cadence asks
         who takes them with the same card as "Find owners" (decided 22/11:
         better a card to assign well than an owner guessed from the chat).
+        `evidence`: the messages behind the dependency card, shown under "Why?".
         """
         if not new_ids or (self._owners is not None and not self._owners.done()):
             return
-        self._owners = asyncio.create_task(self._owner_cards(set(new_ids), channel))
+        self._owners = asyncio.create_task(self._owner_cards(set(new_ids), channel, evidence))
 
-    async def _owner_cards(self, new_ids: set[str], channel: str) -> None:
+    async def _owner_cards(self, new_ids: set[str], channel: str, evidence: list[dict]) -> None:
         try:
-            await self._find_owners(SimpleNamespace(channel=channel, request_id="", event="coordinator_command"), only=new_ids)
+            await self._find_owners(
+                SimpleNamespace(channel=channel, request_id="", event="coordinator_command"),
+                only=new_ids,
+                evidence=[Evidence.model_validate(e) for e in evidence],
+            )
         except Exception:
             logger.exception("Could not suggest owners for the tasks a dependency card added")
 
@@ -328,7 +355,7 @@ class PlanCommands:
         await self._send_proposal(proposal)
         await self._notice(True, "Plan card posted: any member can confirm or reject it.", message.request_id)
 
-    async def _find_owners(self, message, *, only: set[str] | None = None) -> None:
+    async def _find_owners(self, message, *, only: set[str] | None = None, evidence: list[Evidence] = ()) -> None:
         """
         "Find owners" (Matteo, 20/11): every open task with no owner, and the
         member Cadence suggests for each from the profiles, in one plan card.
@@ -356,12 +383,36 @@ class PlanCommands:
             PlanItem(title=task.title, owner_id=item.owner_id, reason=item.reason, due_date=task.due_date, task_id=task.task_id)
             for task, item in zip(ownerless, draft.payload.items)
         ]
+        if quiet and evidence and all(item.owner_id is None for item in items):
+            # Nobody to suggest: on a plan card "Confirm" would change nothing
+            # (21/12 live, "Server access from Matteo: anyone"). A card with
+            # "I'll take it" for each task instead.
+            await self._who_takes_it(ownerless, list(evidence), message.channel)
+            return
         proposal = await self._service().create(
             ProposalKind.PLAN, PlanPayload(items=items), rationale=draft.rationale, origin_channel=message.channel
         )
         await self._send_proposal(proposal)
         if not quiet:
             await self._notice(True, "Cadence suggested owners in a card: any member can confirm it.", message.request_id)
+
+    async def _who_takes_it(self, tasks: list, evidence: list[Evidence], channel: str) -> None:
+        """One owner card, with no owner suggested, for each task a dependency just added."""
+        it = italian(await self._store().setting("language"), evidence[-1].text)
+        for task in tasks:
+            payload = TaskAssignmentPayload(
+                context=ProactiveContext(strategy_id="cs5_owner_and_date", topic=task.title[:120], evidence=evidence),
+                task_id=task.task_id,
+                title=task.title,
+                due_date=task.due_date,
+            )
+            rationale = (
+                "Questa attività è appena entrata nel piano e non ha ancora un responsabile."
+                if it else "This task has just been added to the plan and nobody owns it yet."
+            )
+            await self._send_proposal(
+                await self._service().create(ProposalKind.TASK_OWNER, payload, rationale=rationale, origin_channel=channel)
+            )
 
     async def _checkin(self, message) -> None:
         asker = self._participants().get(message.member_id, "")
@@ -461,6 +512,10 @@ class PlanCommands:
 
     async def _ask(self, message, post: Callable[[str], Awaitable[None]] | None = None) -> None:
         question = str(message.args.get("question", "")).strip()[:MAX_QUESTION]
+        files = attached_files(message.args.get("files"))
+        if files:
+            await self._ask_about_files(message, question, files)
+            return
         if not question:
             await self._notice(False, "Write what you want to ask Cadence.", message.request_id)
             return
@@ -493,6 +548,9 @@ class PlanCommands:
                 named = answer.tasks[0].task_id
             if named is not None:
                 self._focus[message.member_id] = (named, self._clock())
+        if answer is not None and answer.research is not None and self._researcher is not None:
+            await self._start_research(answer.research, message, question, state.language, post)
+            return
         if answer is None and not maybe:
             if post is None:  # a chat message has no request to fail: silence
                 await self._unavailable(message.event, message.request_id)
@@ -511,13 +569,9 @@ class PlanCommands:
                 # Not for Cadence after all: the message may still deserve a card.
                 await self._silent(question)
             return
-        if answer.progress is not None:
-            # CS6: what the member said about the task's progress, kept so the
-            # coordinator does not ask again (memory, not a change of the plan).
-            task = next(t for t in state.tasks if t.task_id == answer.progress[0])
-            due = task.due_date.isoformat() if task.due_date else ""
-            await store.record_progress(task.task_id, due, answer.progress[1], now)
-        text = ask_text(answer, members, it=italian(state.language, f"{question} {answer.answer}"))
+        await self._note_progress(answer, state, now)
+        # The sources line is in the answer's own language (it can differ from the setting).
+        text = ask_text(answer, members, it=written_in_italian(answer.answer))
         if answer.progress is not None and answer.progress[1] in ("on_track", "declined") and answer.action is None:
             # A short "grazie" or "ok" to a progress reply needs no sources line.
             text = answer.answer
@@ -558,6 +612,163 @@ class PlanCommands:
         # follow-up typed at once is never refused as "already working" (20/11 e2e).
         await self._notice(True, text, message.request_id)
 
+    async def _start_research(
+        self, wanted: ResearchRequest, message, question: str, group_language: str, post: Callable[[str], Awaitable[None]] | None
+    ) -> None:
+        """
+        The answer is on the web. The search takes seconds, so it runs on its
+        own: this request's turn ends here, and the next message to Cadence is
+        answered meanwhile. Nothing in it can change the plan: the result is
+        a chat message.
+        """
+        if group_language in ("it", "en"):
+            wanted = replace(wanted, language="Italian" if group_language == "it" else "English")
+        if self._remember is not None and post is None:  # a late reply is already in the log
+            await self._remember(message.member_id, question, "")
+        task = asyncio.create_task(self._look_up(wanted, message, post))
+        self._asks.add(task)
+        task.add_done_callback(self._asks.discard)
+
+    async def _look_up(self, wanted: ResearchRequest, message, post: Callable[[str], Awaitable[None]] | None) -> None:
+        it = is_italian(wanted.language)
+        try:
+            if wanted.refused:
+                text = memory = (
+                    "Non cerco questa domanda sul web: conterrebbe dati privati del gruppo. Riscrivila senza nomi, contatti o testi del progetto."
+                    if it
+                    else "I won't search the web for this: the question would carry private data of the group. Ask it again without names, contacts or project texts."
+                )
+            else:
+                async with self._research_slots:
+                    await self._show("searching", message.request_id)
+                    try:
+                        found = await self._researcher.run(
+                            wanted.question, complex_=wanted.complex_, today=self._today(), language=wanted.language
+                        )
+                    finally:
+                        await self._show("idle", message.request_id)
+                text = research_text(found, it=it)
+                memory = found.text or text  # the chat's memory keeps the answer with its marks, not the links
+            if self._remember is not None:
+                await self._remember(message.member_id, "", memory)
+            if post is not None:
+                await post(text)
+                return
+            if self._answered is not None:
+                await self._answered(text)
+            await self._notice(True, text, message.request_id)
+        except Exception:
+            logger.exception("web research answer failed")
+            if post is None:
+                await self._unavailable(message.event, message.request_id)
+
+    async def _show(self, state: str, request_id: str) -> None:
+        if self._activity is not None:
+            await self._activity(state, request_id)
+
+    async def _ask_about_files(self, message, question: str, files: list[AttachedFile]) -> None:
+        """
+        A message with files (attached_files.py): Cadence reads them against
+        the plan, answers, keeps the ones about the project as documents, and
+        proposes each change they call for as a card. Shared without calling
+        Cadence (args.unasked), a file that has nothing to do with the project
+        gets no answer and is not kept.
+        """
+        store, members, now = self._store(), self._participants(), self._service().now()
+        state = await store.load_state()
+        chat = await self._recent_chat() if self._recent_chat is not None else []
+        said = "\n".join([question, *(f"📎 {f.name}" for f in files)]).strip()
+        readable = [f for f in files if f.seen]
+        it = italian(state.language, question or " ".join(line.split(": ", 1)[-1] for line in chat[-10:]))
+        if not readable and not question:
+            await self._finish_files(message, said, file_notes(files, kept=[], refused="", it=it))
+            return
+        answer = await self._writer.answer_question(
+            question,
+            members=members,
+            state=state,
+            documents=await store.document_texts(),
+            chat=chat,
+            today=self._today(),
+            pending=[card_line(c, members) for c in await store.open_proposals(now)][:8],
+            asker=message.member_id,
+            focus=self.focus(message.member_id),
+            checkins=_checkin_lines(await store.progress_checkins(), state, members, now),
+            files=files,
+        )
+        if answer is not None and not answer.relevant and message.args.get("unasked") is True:
+            await self._finish_files(message, said, "")
+            return
+        if answer is not None:
+            it = written_in_italian(answer.answer)
+            await self._note_progress(answer, state, now)
+            readable = with_read_text(readable, answer.pictures or {})
+        kept, refused = [], ""
+        if self._keep_document is not None and (answer is None or answer.relevant):
+            for f in readable:
+                if not f.text:  # a picture with nothing to keep, or not read this time
+                    continue
+                problem = await self._keep_document(f.name, f.text, message.member_id)
+                refused = problem or refused
+                if not problem:
+                    kept.append(f)
+        notes = file_notes(files, kept=kept, refused=localize(refused, it), it=it)
+        if answer is None:
+            failed = "Ora non riesco ad analizzarlo: richiedimelo tra poco." if it else "I can't go through it right now: ask me again in a moment."
+            await self._finish_files(message, said, f"{failed} {notes}".strip())
+            return
+        cards, refusals = [], []
+        names = ", ".join(f"«{f.name}»" if it else f"“{f.name}”" for f in readable)
+        asker = members.get(message.member_id, "")
+        rationale = (f"Da {names}, condiviso da {asker} in chat." if it else f"From {names}, shared by {asker} in the chat.")
+        for action in (answer.action, *answer.more):
+            if action is None:
+                continue
+            # Checked against the cards just made too, so two never ask the same thing.
+            card, refusal = await self._action_card(
+                action, message, said, chat, state, answer.answer, rationale=rationale[:MAX_RATIONALE_CHARS]
+            )
+            if card is not None:
+                cards.append(card)
+                await self._send_proposal(card)
+            elif refusal:
+                refusals.append(refusal)
+        charter = False
+        if answer.assignment and state.charter is None and self._charter_from is not None:
+            brief = "\n\n".join(f.text for f in readable if f.text)
+            charter = bool(brief) and await self._charter_from(message.member_id, brief, message.channel)
+        words = [answer.answer, *([] if cards else dict.fromkeys(refusals))]
+        if charter:
+            words.append(
+                "Ho preparato anche la card con obiettivo, consegne e scadenze del progetto, da confermare." if it
+                else "I also prepared the card with the project's goal, deliverables and dates, to confirm."
+            )
+        if notes:
+            words.append(notes)
+        # The attached files are named in the note already: not again as sources.
+        attached = {f.name for f in files}
+        shown = replace(answer, answer="\n\n".join(words), documents=[d for d in answer.documents if d not in attached])
+        await self._finish_files(message, said, ask_text(shown, members, it=it), remembered=answer.answer)
+
+    async def _note_progress(self, answer: AskAnswer, state, now: float) -> None:
+        """
+        CS6: what the member said about a task's progress, kept so the
+        coordinator does not ask again (memory, not a change of the plan).
+        """
+        if answer.progress is None:
+            return
+        task = next(t for t in state.tasks if t.task_id == answer.progress[0])
+        due = task.due_date.isoformat() if task.due_date else ""
+        await self._store().record_progress(task.task_id, due, answer.progress[1], now)
+
+    async def _finish_files(self, message, said: str, text: str, *, remembered: str | None = None) -> None:
+        """The end of a message with files: the chat's memory, the other channels, then the answer."""
+        if self._remember is not None:
+            await self._remember(message.member_id, said, remembered if remembered is not None else text)
+        if text and self._answered is not None:
+            await self._answered(text)
+        await self._notice(True, text, message.request_id)
+
     async def _save_profile(self, member_id: int, action: AskAction, members: dict[int, str]) -> None:
         """
         What a member said about themselves, kept as their profile (22/11: a
@@ -579,7 +790,9 @@ class PlanCommands:
         )
         await self._send_state("")
 
-    async def _action_card(self, action: AskAction, message, question: str, chat: list[str], state, said: str):
+    async def _action_card(
+        self, action: AskAction, message, question: str, chat: list[str], state, said: str, *, rationale: str = ""
+    ):
         """
         A change asked of Cadence in words, as a pending card (ask_cards.py
         decides which, or what to say instead). Returns (card, "") or
@@ -606,7 +819,7 @@ class PlanCommands:
         # chat message right below, and the same sentence twice read as an echo
         # (live test 20/11).
         it = italian(state.language, f"{question} {said}")
-        rationale = f"Richiesta di {asker} in chat." if it else f"Asked by {asker} in the chat."
+        rationale = rationale or (f"Richiesta di {asker} in chat." if it else f"Asked by {asker} in the chat.")
         card = await self._service().create(kind, payload, rationale=rationale, origin_channel=message.channel)
         return card, ""
 

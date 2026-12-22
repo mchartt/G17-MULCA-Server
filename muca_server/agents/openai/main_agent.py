@@ -155,7 +155,20 @@ def _looks_like_low_confidence_transcription(logprobs) -> bool:
 
 DEFAULT_REALTIME_MODEL = "gpt-realtime-2.1-mini"
 SUMMARY_MODEL = "gpt-4o"
-TRANSCRIPTION_MODEL = "gpt-4o-transcribe"
+# The model that writes down what people say in a voice call. On Azure it is
+# a deployment name, and the Group Coordinator's Azure resource did not
+# deploy gpt-4o-transcribe (docs/coordinator/AZURE_SETUP.md): the likely
+# reason every spoken turn came back with no words on 21 Dec 2026. The
+# deployment that does exist is named in MUCA_TRANSCRIPTION_MODEL.
+TRANSCRIPTION_MODEL_ENV_VAR = "MUCA_TRANSCRIPTION_MODEL"
+
+
+def transcription_model(env=os.environ) -> str:
+    """The transcription model or deployment: MUCA_TRANSCRIPTION_MODEL, else gpt-4o-transcribe."""
+    return env.get(TRANSCRIPTION_MODEL_ENV_VAR, "").strip() or "gpt-4o-transcribe"
+
+
+TRANSCRIPTION_MODEL = transcription_model()
 PROVIDER_SAMPLE_RATE = 24_000
 MAX_OUTPUT_TOKENS = 4096
 
@@ -171,7 +184,8 @@ PRICES_PER_MILLION = {
     "gpt-realtime": (4.0, 0.4, 32.0, 0.4, 16.0, 64.0),
     "gpt-realtime-2.1": (4.0, 0.4, 32.0, 0.4, 24.0, 64.0),  # read 21 Dec 2026
     "gpt-realtime-2.1-mini": (0.6, 0.06, 10.0, 0.3, 2.4, 20.0),
-    TRANSCRIPTION_MODEL: (2.5, 0.0, 2.5, 0.0, 10.0, 0.0),
+    "gpt-4o-transcribe": (2.5, 0.0, 2.5, 0.0, 10.0, 0.0),
+    "gpt-4o-mini-transcribe": (1.25, 0.0, 3.0, 0.0, 5.0, 0.0),
     SUMMARY_MODEL: (2.5, 1.25, 0.0, 0.0, 10.0, 0.0),
     "gpt-5": (1.25, 0.125, 0.0, 0.0, 10.0, 0.0),
     # Group Coordinator on Azure (docs/coordinator/AZURE_SETUP.md): text
@@ -330,6 +344,8 @@ class MainAgentOpenAI(MainAgent):
         self._item_ids: list[str] = []
         # Set by a client's session.update: answer every turn in text.
         self._text_only = False
+        # A failed transcription is logged as a warning only the first time.
+        self._transcription_failure_reported = False
 
     def _build_instructions(self) -> str:
         return f"{self._persona}\n\nTask context:\n{self._task_knowledge}"
@@ -416,7 +432,9 @@ class MainAgentOpenAI(MainAgent):
             session=self._session_config(),
         )
         self.capabilities = AgentCapabilities(vad=True, interrupt=False)
-        logger.info("%s main agent connected (%s)", self.log_label, self._model)
+        logger.info(
+            "%s main agent connected (%s, transcription %s)", self.log_label, self._model, TRANSCRIPTION_MODEL
+        )
         if self._usage_tracker is not None:
             self._usage_tracker.record_connect(
                 "main", self.instance_label or self.log_label
@@ -804,6 +822,24 @@ class MainAgentOpenAI(MainAgent):
                     event.item_id,
                     transcript,
                 )
+
+            case "conversation.item.input_audio_transcription.failed":
+                # Was not handled at all: a transcription the provider could
+                # not do (e.g. a missing deployment on Azure) left no trace,
+                # and the turn just waited out TRANSCRIPT_WAIT_SECONDS and
+                # counted as noise. Said once loudly, then quietly.
+                error = getattr(event, "error", None)
+                log = logger.debug if self._transcription_failure_reported else logger.warning
+                self._transcription_failure_reported = True
+                log(
+                    "%s could not transcribe a spoken turn with %r (set %s to "
+                    "the transcription model or deployment that exists): %s",
+                    self.log_label,
+                    TRANSCRIPTION_MODEL,
+                    TRANSCRIPTION_MODEL_ENV_VAR,
+                    error,
+                )
+                await self._stream_transcript(event.item_id, "")
 
             case "response.done":
                 log_usage(self, self._model, event.response)

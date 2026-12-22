@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
@@ -40,8 +40,16 @@ from .models import (
     TaskStatus,
 )
 from .ask_action import ACTION_SCHEMA, AskAction, ask_action as _ask_action
+from .web_research import (
+    CLAIMS_SEARCH,
+    MAX_RESEARCH_QUESTION,
+    asks_not_to_search,
+    asks_to_search,
+    private_reason,
+)
+from .attached_files import FILES_SYSTEM, MAX_MORE_ACTIONS, NO_WORDS, AttachedFile, files_block, files_schema, with_pictures
 from .wording import italian
-from .writer import ATTEMPTS, ProposalWriter, check_rationale
+from .writer import ATTEMPTS, CALL_TIMEOUT_SECONDS, FILES_TIMEOUT_SECONDS, ProposalWriter, check_rationale
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +126,22 @@ ASK_SCHEMA = _strict(
         },
     },
 )
+
+# Web research (web_research.py): only in the schema of a server that has it on.
+RESEARCH_FIELD = {
+    "type": "object",
+    "properties": {
+        "needed": {"type": "boolean"},
+        "question": {"type": "string"},
+        "complex": {"type": "boolean"},
+        "language": {"type": "string"},
+    },
+    "required": ["needed", "question", "complex", "language"],
+    "additionalProperties": False,
+}
+ASK_RESEARCH_SCHEMA = _strict("project_answer", {**ASK_SCHEMA["schema"]["properties"], "research": RESEARCH_FIELD})
+
+FILES_SCHEMA = files_schema(ASK_SCHEMA, ACTION_SCHEMA)
 
 RECAP_SCHEMA = _strict(
     "catch_up_recap",
@@ -294,6 +318,40 @@ documents: the names of the documents you took a fact from. Empty lists when
 the answer rests on none of them."""
 
 
+# Added to ASK_SYSTEM when web research is on.
+RESEARCH_RULES = """
+
+Looking things up: you can search the web, and you do it on your own, without
+being asked and without asking for permission. Fill `research` and leave
+`answer` "" when a good answer needs a fact from the outside world that is not
+in <project> or <chat> and that you should not say from memory:
+- it changes over time: prices, plans and limits of a tool, versions, what a
+  product supports today, laws and rules, deadlines of public calls, events,
+  opening days, news, who holds a role, published numbers;
+- it is specific enough that you could be wrong: an exact figure, a citation,
+  a paper, a quotation, a technical limit;
+- the member asks for sources or links, or asks you to check or search.
+A member who asks "is the free plan of X enough for us?" needs a search even
+though they did not say so. When unsure whether what you know is still true,
+search.
+Do not search (research.needed = false, answer yourself) for: anything about
+this project, its plan, people, dates, decisions or documents; stable general
+knowledge (what a concept means, how a method works, how to write or organise
+something); advice, opinions and casual talk; a change of the plan; something
+<chat> already shows the answer to, with its sources; or when the member says
+not to search. Mixed question: if the outside fact is what is missing, search.
+- question: ONE standalone question in the words a stranger would use, at most
+  30 words, with every product, place and year it needs. It leaves this server:
+  never put in it a person of the group, a contact, the project's name or goal,
+  or anything private; say "a student group of 5" rather than who they are.
+- complex: true only for a comparison or a question with several parts that
+  needs several sources.
+- language: the language of the member's message, in English ("Italian").
+With needed = false: question "", complex false, language "".
+Never write in `answer` that you searched, checked or found something online,
+and never give a link or a source from memory."""
+
+
 PROGRESS_SYSTEM = COMMON + """
 
 You are Cadence, the group's coordinator. One task of their plan is close to
@@ -377,6 +435,16 @@ class WhyAnswer:
 
 
 @dataclass(frozen=True, slots=True)
+class ResearchRequest:
+    """A question for the web, already checked: nothing private in it, unless `refused` says what."""
+
+    question: str
+    complex_: bool = False
+    language: str = "English"
+    refused: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class AskAnswer:
     """An answer and the saved items and documents it rests on (it may rest on none)."""
 
@@ -387,6 +455,13 @@ class AskAnswer:
     documents: list[str] = ()
     action: AskAction | None = None
     progress: tuple[str, str] | None = None  # (task_id, status) for CS6, checked
+    # A message with files only (attached_files.py): the other changes the
+    # files call for, whether they concern the project, whether one is its brief.
+    more: tuple[AskAction, ...] = ()
+    relevant: bool = True
+    assignment: bool = False
+    pictures: dict[str, str] | None = None  # file name -> what the model read in its pictures
+    research: ResearchRequest | None = None  # the answer needs the web: `answer` is then ""
 
     @property
     def found(self) -> bool:
@@ -394,8 +469,9 @@ class AskAnswer:
 
 
 class PlanWriter:
-    def __init__(self, writer: ProposalWriter) -> None:
+    def __init__(self, writer: ProposalWriter, *, research: bool = False) -> None:
         self._writer = writer
+        self._research = research  # web research is on: ask may answer with a ResearchRequest
 
     async def draft_plan(
         self, tasks_text: str, *, members: dict[int, str], state: ProjectState, today: date
@@ -474,6 +550,7 @@ class PlanWriter:
         asker: int | None = None,
         focus: str | None = None,
         checkins: list[str] = (),
+        files: list[AttachedFile] = (),
     ) -> AskAnswer | None:
         """
         Answer a member as Cadence, from everything the project holds and the
@@ -483,13 +560,18 @@ class PlanWriter:
         gets silence without a model call, and a "maybe" answered with only a
         courtesy ("You're welcome!") is silence too: the 20/11 corpus showed
         the prompt alone does not hold this.
+        `files`: what the member attached; read whole against the plan, and the
+        answer may then carry several changes (FILES_SYSTEM).
         """
         if maybe and ACK_ONLY.match(question):
             return AskAnswer("", [], [], [])
         tasks = {t.task_id: t for t in state.tasks}
         milestones = {m.milestone_id: m for m in state.milestones}
         decisions = {d.decision_id: d for d in state.decisions}
-        names = {name for name, _ in documents}
+        attached = {f.name for f in files}
+        # An older version of an attached file would only contradict the new one.
+        documents = [d for d in documents if d[0] not in attached]
+        names = {name for name, _ in documents} | attached
         user = (
             "<project>\n"
             + (f"Today is {today.isoformat()}.\n" if today else "")
@@ -509,10 +591,11 @@ class PlanWriter:
             + "\nProgress questions you asked (CS6):\n"
             + ("\n".join(f"- {line}" for line in checkins) or "- (none)")
             + "\n</project>\n"
+            + (files_block(files) if files else "")
             + _asker(asker, focus, members, state)
             + "<chat>\n"
             + ("\n".join(chat[-CHAT_LINES:]) or "(no recent messages)")
-            + f"\n</chat>\n<question>\n{question}\n</question>"
+            + f"\n</chat>\n<question>\n{question or NO_WORDS}\n</question>"
             + (MAYBE_NOTE if maybe else "")
         )
 
@@ -522,7 +605,41 @@ class PlanWriter:
                 raise ValueError(f"unknown {what} id")
             return [known[i] for i in unique]
 
+        refusals = 0
+        tries = 0
+
+        def file_actions(drafts: list[dict]) -> list[AskAction]:
+            """
+            The changes a file calls for, checked. One bad draft asks the model
+            again; the second time it is left out, so the rest still reaches
+            the group. A file's dates can be past, and never write a profile.
+            """
+            nonlocal tries
+            tries += 1
+            actions = []
+            for draft in drafts:
+                try:
+                    action = _ask_action(_no_past_dates(draft, today), tasks, members, today)
+                except (ValueError, KeyError, TypeError):
+                    if tries < ATTEMPTS:
+                        raise
+                    logger.warning("files: a change that does not fit the plan was left out")
+                    continue
+                if action is not None and action.kind != "profile":
+                    actions.append(action)
+            return actions
+
         def check(data: dict) -> AskAnswer:
+            nonlocal refusals
+            wanted = None if files else self._wanted_research(data.get("research") or {}, question, maybe)
+            if wanted is not None:
+                reason = private_reason(
+                    wanted.question, members=members.values(), state=state, documents=[text for _, text in documents]
+                )
+                if reason and not refusals:
+                    refusals += 1
+                    raise ValueError(f"the question for the web holds {reason}")  # one more try, then refused
+                return AskAnswer("", [], [], [], research=replace(wanted, refused=reason))
             used = list(dict.fromkeys(str(n) for n in data["documents"]))
             if any(n not in names for n in used):
                 raise ValueError("unknown document")
@@ -538,6 +655,8 @@ class PlanWriter:
             if (state.tasks or state.charter) and NO_ACCESS.search(found.answer):
                 # 20/11 screenshot: "I have no access beyond the chat" while the plan was right there.
                 raise ValueError("claims no access to a project it was given")
+            if CLAIMS_SEARCH.search(found.answer) and not any(SEARCHED_BEFORE.search(line) for line in chat):
+                raise ValueError("claims a web search that did not run")
             progress = data.get("progress") or {}
             status, progress_task = progress.get("status") or "none", progress.get("task_id")
             if status != "none" and progress_task not in tasks:
@@ -545,14 +664,45 @@ class PlanWriter:
             progress_pair = (progress_task, status) if status != "none" else None
             if not found.answer and not maybe:
                 raise ValueError("empty answer")
-            action = _ask_action(data.get("action") or {}, tasks, members, today)
+            action = None if files else _ask_action(data.get("action") or {}, tasks, members, today)
             if action is not None and not found.answer:
                 raise ValueError("a change without a word to the member")
+            if files:
+                about = data["file"]
+                relevant = about["relevant"] is True
+                actions = file_actions([data.get("action") or {}, *data["more_actions"][:MAX_MORE_ACTIONS]]) if relevant else []
+                return AskAnswer(
+                    found.answer, found.tasks, found.milestones, found.decisions, found.documents,
+                    actions[0] if actions else None, progress_pair, tuple(actions[1:]), relevant,
+                    relevant and about["assignment"] is True,
+                    {str(p["name"]): str(p["text"]) for p in data["pictures"]},
+                )
             return AskAnswer(
                 found.answer, found.tasks, found.milestones, found.decisions, found.documents, action, progress_pair
             )
 
+        if files:
+            return await self._run("files", ASK_SYSTEM + FILES_SYSTEM, with_pictures(user, files), FILES_SCHEMA, check,
+                                   timeout=FILES_TIMEOUT_SECONDS)
+        if self._research:
+            return await self._run("ask", ASK_SYSTEM + RESEARCH_RULES, user, ASK_RESEARCH_SCHEMA, check)
         return await self._run("ask", ASK_SYSTEM, user, ASK_SCHEMA, check)
+
+    def _wanted_research(self, field: dict, message: str, maybe: bool) -> ResearchRequest | None:
+        """
+        Whether this answer goes to the web. The model decides, except when the
+        member said it: "don't search" always wins, and a clear "search the web
+        for..." is always searched, with the member's own words if need be.
+        """
+        if not self._research or asks_not_to_search(message):
+            return None
+        question = " ".join(str(field.get("question") or "").split())[:MAX_RESEARCH_QUESTION]
+        language = str(field.get("language") or "").strip()[:30]
+        if field.get("needed") is True and question:
+            return ResearchRequest(question, field.get("complex") is True, language or "English")
+        if asks_to_search(message) and not maybe:
+            return ResearchRequest(message[:MAX_RESEARCH_QUESTION], False, language or ("Italian" if italian("", message) else "English"))
+        return None
 
     async def draft_progress_question(
         self, candidate: Any, *, members: dict[int, str], state: ProjectState, chat: list[str], now: float, tz: Any
@@ -684,10 +834,10 @@ class PlanWriter:
 
         return await self._run("topics", TOPICS_SYSTEM, user, TOPICS_SCHEMA, check)
 
-    async def _run(self, name, system, user, schema, check):
+    async def _run(self, name, system, user, schema, check, timeout=CALL_TIMEOUT_SECONDS):
         for attempt in range(1, ATTEMPTS + 1):
             try:
-                return check(await self._writer.call_json(system, user, schema))
+                return check(await self._writer.call_json(system, user, schema, timeout=timeout))
             except (ValidationError, ValueError, KeyError, TypeError) as exc:
                 logger.warning("%s draft invalid (attempt %d): %s", name, attempt, exc)
             except Exception:
@@ -729,6 +879,8 @@ COURTESY_ONLY = re.compile(
     re.IGNORECASE,
 )
 CHAT_LINES = 30
+# A research answer already in the chat, with its [1] marks: Cadence may refer to it.
+SEARCHED_BEFORE = re.compile(r"^(?:\[\w+\] )?Cadence: .*\[\d\]")
 # An answer that says Cadence cannot see the project, while it was given it.
 NO_ACCESS = re.compile(
     r"(non ho accesso|non posso (vedere|accedere)|non vedo (lo stato|il piano|i dati)|oltre (a |al(la)? )?(questa )?chat|"
@@ -746,6 +898,18 @@ def _opening(text: str, members: dict[int, str]) -> str:
     names = {part.lower() for name in members.values() for part in name.split()}
     words = [w for w in re.findall(r"[\w']+", text.lower()) if w not in names]
     return " ".join(words[:3])
+
+
+def _no_past_dates(draft: dict, today: date | None) -> dict:
+    """An action drafted from a file, with the dates already gone left out."""
+    def ahead(value: Any) -> Any:
+        return None if value and today is not None and date.fromisoformat(value) < today else value
+
+    return {
+        **draft,
+        "due_date": ahead(draft.get("due_date")),
+        "items": [{**i, "due_date": ahead(i.get("due_date"))} for i in draft.get("items") or []],
+    }
 
 
 def _charter(state: ProjectState) -> str:

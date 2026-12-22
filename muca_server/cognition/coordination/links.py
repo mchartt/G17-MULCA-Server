@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from ..memory.sqlite import db_path_for
+from .catchup import channel_of
 
 LINKS_FILE = "coord_links.sqlite3"
 WEB_PREFIX = "web:"
@@ -48,7 +49,9 @@ CREATE TABLE IF NOT EXISTS coord_link (
     conversation_id  TEXT PRIMARY KEY,   -- the linked channel, e.g. channel:123
     home_id          TEXT NOT NULL,      -- the web space, e.g. web:AB12CD
     linked_by        INTEGER NOT NULL,   -- the member who ran the command
-    linked_at        REAL NOT NULL
+    linked_at        REAL NOT NULL,
+    name             TEXT NOT NULL DEFAULT '',  -- the channel as its members see it, e.g. #general
+    server           TEXT NOT NULL DEFAULT ''   -- its Discord server or Slack workspace
 );
 """
 
@@ -79,6 +82,10 @@ class GroupLinks:
         self._db_dir.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(self._path)
         db.execute(_SCHEMA)
+        # Files made before the links had names (21/12) get the two columns.
+        if "name" not in {row[1] for row in db.execute("PRAGMA table_info(coord_link)")}:
+            db.execute("ALTER TABLE coord_link ADD COLUMN name TEXT NOT NULL DEFAULT ''")
+            db.execute("ALTER TABLE coord_link ADD COLUMN server TEXT NOT NULL DEFAULT ''")
         return db
 
     def home(self, conversation_id: str) -> str:
@@ -98,6 +105,31 @@ class GroupLinks:
                 (home_id,),
             ).fetchall()
         return [home_id, *(r[0] for r in rows)]
+
+    def channels(self, home_id: str) -> list[dict[str, Any]]:
+        """
+        The channels linked to this web space, oldest link first, as the web
+        app lists them ("Discord, #general in Group 17"): a group forgot
+        whether it had already linked its channel (21/12).
+        """
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT conversation_id, name, server, linked_at FROM coord_link WHERE home_id = ? ORDER BY linked_at",
+                (home_id,),
+            ).fetchall()
+        return [
+            {"channel": channel_of(cid), "name": name, "server": server, "linked_at": at}
+            for cid, name, server, at in rows
+        ]
+
+    def rename(self, conversation_id: str, name: str, server: str) -> bool:
+        """What a linked channel is called now; True when that is news."""
+        with self._connect() as db:
+            changed = db.execute(
+                "UPDATE coord_link SET name = ?, server = ? WHERE conversation_id = ? AND (name <> ? OR server <> ?)",
+                (name, server, conversation_id, name, server),
+            )
+        return changed.rowcount > 0
 
     def link(self, conversation_id: str, code: str, *, member_id: int) -> str:
         """

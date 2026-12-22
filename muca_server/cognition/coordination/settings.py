@@ -23,6 +23,15 @@ MODEL_ENV_VAR = "MUCA_COORDINATOR_MODEL"
 # CS6 progress check-ins (progress.py): on with the coordinator unless set to
 # off; the project's time zone, for the deadline convention and quiet hours.
 PROGRESS_ENV_VAR = "MUCA_COORDINATOR_PROGRESS_CHECKINS"
+# Web research (web_research.py): off unless switched on, because it sends a
+# question outside. Its model (default: the coordinator's), its reasoning effort
+# (default: medium; low was faster and got a price wrong, 21/12) and the most rounds for an ordinary / complex question.
+RESEARCH_ENV_VAR = "MUCA_COORDINATOR_WEB_RESEARCH"
+RESEARCH_MODEL_ENV_VAR = "MUCA_WEB_RESEARCH_MODEL"
+RESEARCH_EFFORT_ENV_VAR = "MUCA_WEB_RESEARCH_EFFORT"
+RESEARCH_ROUNDS_ENV_VAR = "MUCA_WEB_RESEARCH_ROUNDS"
+RESEARCH_COMPLEX_ROUNDS_ENV_VAR = "MUCA_WEB_RESEARCH_COMPLEX_ROUNDS"
+MAX_RESEARCH_ROUNDS = 5
 TIMEZONE_ENV_VAR = "MUCA_COORDINATOR_TIMEZONE"
 TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
 FALSE_WORDS = frozenset({"0", "false", "no", "off"})
@@ -36,6 +45,11 @@ class CoordinatorSettings:
     writer_model: str = DEFAULT_WRITER_MODEL
     progress_checkins: bool = True
     timezone: str = "Europe/Rome"
+    web_research: bool = False
+    research_model: str = DEFAULT_WRITER_MODEL
+    research_effort: str = "medium"
+    research_rounds: int = 3
+    research_complex_rounds: int = 5
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "CoordinatorSettings":
@@ -43,8 +57,14 @@ class CoordinatorSettings:
         enabled = env.get(ENABLED_ENV_VAR, "").strip().lower() in TRUE_WORDS
         ttl_hours = env.get(TTL_ENV_VAR, "").strip()
         checkin_hours = env.get(CHECKIN_ENV_VAR, "").strip()
+        writer_model = env.get(MODEL_ENV_VAR, "").strip() or DEFAULT_WRITER_MODEL
         return cls(
-            writer_model=env.get(MODEL_ENV_VAR, "").strip() or DEFAULT_WRITER_MODEL,
+            writer_model=writer_model,
+            web_research=enabled and env.get(RESEARCH_ENV_VAR, "").strip().lower() in TRUE_WORDS,
+            research_model=env.get(RESEARCH_MODEL_ENV_VAR, "").strip() or writer_model,
+            research_effort=env.get(RESEARCH_EFFORT_ENV_VAR, "").strip() or "medium",
+            research_rounds=_rounds(env.get(RESEARCH_ROUNDS_ENV_VAR, ""), 3),
+            research_complex_rounds=_rounds(env.get(RESEARCH_COMPLEX_ROUNDS_ENV_VAR, ""), 5),
             progress_checkins=env.get(PROGRESS_ENV_VAR, "").strip().lower() not in FALSE_WORDS,
             timezone=env.get(TIMEZONE_ENV_VAR, "").strip() or "Europe/Rome",
             checkin_interval_seconds=max(0.0, float(checkin_hours) * 3600) if checkin_hours else 0.0,
@@ -53,3 +73,8 @@ class CoordinatorSettings:
                 float(ttl_hours) * 3600 if ttl_hours else DEFAULT_TTL_SECONDS
             ),
         )
+
+
+def _rounds(value: str, default: int) -> int:
+    """A number of rounds between 1 and MAX_RESEARCH_ROUNDS."""
+    return min(max(int(value), 1), MAX_RESEARCH_ROUNDS) if value.strip() else default

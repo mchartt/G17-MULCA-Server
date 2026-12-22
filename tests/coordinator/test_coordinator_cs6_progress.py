@@ -530,6 +530,16 @@ async def test_r11_not_in_a_direct_message_not_for_a_spoken_turn_not_for_the_age
     assert asked_dm == asked_spoken == asked_own == []
 
 
+async def test_r11_an_old_typed_message_is_not_answered_again():
+    """21/12 live: a spoken turn with no transcript was judged, and the newest line was a typed question minutes old."""
+    bridge, asked = _bridge_with_ask()  # clock at 1000 s
+    old = [SimpleNamespace(content="Cadence, cosa manca?", speaker_id=7, timestamp_ms=500_000)]
+    assert await bridge.offer("respond_when_addressed", history=old, message_count=3, assistant_id=0) is Verdict.VETOED
+    fresh = [SimpleNamespace(content="Cadence, cosa manca?", speaker_id=7, timestamp_ms=995_000)]
+    assert await bridge.offer("respond_when_addressed", history=fresh, message_count=3, assistant_id=0) is Verdict.TAKEN
+    assert asked == [(7, "Cadence, cosa manca?")]
+
+
 async def test_r12_the_labs_unsolicited_strategies_stay_silent_in_a_group_chat_and_call():
     # 21/11: in "wake" mode pleasant_conversation answered "blu o verde?" in English.
     history = [SimpleNamespace(content="ok! e per le slide usiamo blu o verde?", speaker_id=7)]

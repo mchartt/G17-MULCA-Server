@@ -130,6 +130,24 @@ async def test_the_sources_line_follows_the_answers_language(store):
     assert notice.text.endswith(f"Fonti: attività “{PROTOTYPE}”.")
 
 
+async def test_an_italian_answer_in_an_english_space_gets_fonti(store):
+    """21/12 live: the space set to English, the answer in Italian, the line said "From: task"."""
+    await store.save_setting("language", "en")
+    proto = await task(store, PROTOTYPE, owner=ADA)
+    router, queue, _ = make(store, answer("Nel piano resta il prototipo di Ada, senza scadenza.", task_ids=[proto]))
+    notice, _ = await ask(router, queue, "Cadence, cosa manca?")
+    assert notice.text.endswith(f"Fonti: attività “{PROTOTYPE}”.")
+
+
+async def test_an_english_answer_naming_an_italian_title_gets_from(store):
+    """A quoted Italian title does not make an English answer Italian."""
+    await store.save_setting("language", "it")
+    proto = await task(store, "Analisi di mercato", owner=ADA)
+    router, queue, _ = make(store, answer("Ada owns “Analisi di mercato”, with no deadline yet.", task_ids=[proto]))
+    notice, _ = await ask(router, queue, "Cadence, what is left?")
+    assert notice.text.endswith("From: task “Analisi di mercato”.")
+
+
 async def test_a_split_replaces_the_task_it_splits(store):
     """
     22/11 live: "split the interviews in two, 5 for me and 5 for Omar" added

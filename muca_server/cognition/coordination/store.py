@@ -879,6 +879,19 @@ class CoordinationStore:
         finally:
             await db.close()
 
+    async def replace_document(self, document_id: str, name: str, text: str, added_by: int | None, added_at: float) -> bool:
+        """A new version of the document with this name, in its place; False when there is none."""
+        db = await self._connect()
+        try:
+            cursor = await db.execute(
+                "UPDATE coord_document SET document_id = ?, text = ?, added_by = ?, added_at = ? WHERE document_id ="
+                " (SELECT document_id FROM coord_document WHERE name = ? ORDER BY added_at DESC LIMIT 1)",
+                (document_id, text, added_by, added_at, name),
+            )
+            return cursor.rowcount > 0
+        finally:
+            await db.close()
+
     async def remove_document(self, document_id: str) -> bool:
         db = await self._connect()
         try:

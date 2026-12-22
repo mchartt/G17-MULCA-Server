@@ -57,6 +57,10 @@ rules 4.3 and 11, spec NFR3, GL4, GL10):
         answered "blu o verde?" in English, from the agent that cannot see
         the plan
 
+CS8 (open_fact.py) follows the same rules but posts a chat message instead of
+a card: a fact the group is stuck on, looked up on the web, with its sources.
+It is the least urgent draft (R2), and it waits for the long R3/R4 gaps.
+
 R3 and R4 count only cards actually posted: a draft that fails or is
 dropped does not silence the group. Their marker is saved in the group's
 SQLite file (store.save_mark("proactive", ...)) and read back on the first offer of
@@ -81,14 +85,17 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import date
 from enum import StrEnum
+from functools import partial
 from typing import Any
 
 from .models import BlockerCertainty, BlockerPayload, Proposal, ProposalKind, TaskAssignmentPayload, TaskStatus
 from .plan_writes import known_prerequisite, topic_key
 from .project_memory import RESEND_EVERY, project_memory
 from .proactive_writer import STRATEGY_KINDS, ChatLine, ProactiveDraft, ProactiveWriter
+from .open_fact import OPEN_FACT, OpenFactWriter
 from .proposals import ProposalService
 from .store import CoordinationStore
+from .web_research import Outcome, WebResearcher, is_italian, research_text
 
 logger = logging.getLogger(__name__)
 
@@ -113,12 +120,19 @@ PRIORITY = {
     "cs3_reopened_decision": 2,
     "cs5_owner_and_date": 1,
     "cs2_delegate_simple_task": 0,
+    OPEN_FACT: 0,
 }
 
 
 # The lab's strategies that answer a member with free text (R10).
 SOLICITED = frozenset({"respond_when_addressed", "remember", "provide_summary", "always_reply"})
 CLAIM_SECONDS = 120
+# R11 answers only the message just judged. Found live 21/12: in a Discord
+# call the observers judge every spoken turn, and when a turn had no transcript
+# the newest line of the history was an old typed question, so Cadence answered
+# it again in the chat, unasked, minutes later. A typed message is judged within
+# seconds of being sent.
+STALE_SECONDS = 60
 
 
 def claim_key(text: str) -> str:
@@ -146,6 +160,10 @@ class ProactiveBridge:
         listening: Callable[[], bool] | None = None,
         answer: Callable[[int, str], bool] | None = None,
         name_of: Callable[[int], str | None] | None = None,
+        open_facts: OpenFactWriter | None = None,
+        researcher: WebResearcher | None = None,
+        say: Callable[[str], Awaitable[None]] | None = None,
+        activity: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._conversation = conversation
         # R11: hands a message to Cadence's ask (router); False = it could not take it.
@@ -163,6 +181,12 @@ class ProactiveBridge:
         self._name_of = name_of or (lambda speaker: None)
         # R3 counts this channel's own messages; R4's time is the group's.
         self._count_mark = f"proactive:{getattr(conversation, 'conversation_id', '')}"
+        # CS8: all four, or the strategy is not one of this bridge's.
+        self._open_facts = open_facts
+        self._researcher = researcher
+        self._say = say
+        self._activity = activity
+        self._looked_up: set[str] = set()  # questions already looked up in this session
         self._today = today
         self._clock = clock
         self._task: asyncio.Task | None = None
@@ -201,7 +225,8 @@ class ProactiveBridge:
         `reason`: the intervention agent's words on why the strategy fired
         (its prompt fragment), handed to the card writer.
         """
-        if strategy_id not in STRATEGY_KINDS:
+        looks_up = strategy_id == OPEN_FACT and self._researcher is not None
+        if strategy_id not in STRATEGY_KINDS and not looks_up:
             if strategy_id not in SOLICITED:
                 if self._group_turn():
                     logger.info(
@@ -244,7 +269,8 @@ class ProactiveBridge:
             for u in history[-CHAT_WINDOW:]
             if u.speaker_id != assistant_id and u.content.strip()
         ]
-        self._task = asyncio.create_task(self._post(strategy_id, chat, message_count, reason))
+        work = self._answer_open_fact if looks_up else partial(self._post, strategy_id)
+        self._task = asyncio.create_task(work(chat, message_count, reason))
         return Verdict.TAKEN
 
     def set_answer(self, answer: Callable[[int, str], bool] | None) -> None:
@@ -276,6 +302,13 @@ class ProactiveBridge:
             or speaker == assistant_id
         ):
             return Verdict.NOT_MINE
+        at_ms = getattr(last, "timestamp_ms", None)
+        if isinstance(at_ms, (int, float)) and at_ms > 0 and self._clock() - at_ms / 1000 > STALE_SECONDS:
+            logger.info(
+                "%s coordinator vetoed %s: R11 the newest message is %.0f s old, not the turn just judged",
+                conversation_id, strategy_id, self._clock() - at_ms / 1000,
+            )
+            return Verdict.VETOED
         try:
             taken = self._answer(speaker, text)
         except Exception:  # the lab's path stays the fallback: the member still gets an answer
@@ -446,10 +479,7 @@ class ProactiveBridge:
                 rationale=draft.rationale,
                 origin_channel="group",
             )
-            self._last_count = message_count
-            self._last_at = self._clock()
-            await store.save_mark("proactive", self._last_count, self._last_at)
-            await store.save_mark(self._count_mark, self._last_count, self._last_at)
+            await self._mark_posted(store, message_count)
             await self._send_proposal(proposal)
         except asyncio.CancelledError:
             logger.info("%s coordinator: %s draft replaced by a more urgent one", conversation_id, strategy_id)
@@ -459,6 +489,63 @@ class ProactiveBridge:
             logger.exception("%s coordinator failed on %s", conversation_id, strategy_id)
         finally:
             if self._drafting == strategy_id:
+                self._drafting = None
+
+    async def _mark_posted(self, store: CoordinationStore, message_count: int) -> None:
+        """R3 and R4: something unasked is about to be posted."""
+        self._last_count = message_count
+        self._last_at = self._clock()
+        await store.save_mark("proactive", self._last_count, self._last_at)
+        await store.save_mark(self._count_mark, self._last_count, self._last_at)
+
+    async def _answer_open_fact(self, chat: list[ChatLine], message_count: int, noticed: str = "") -> None:
+        """
+        CS8: look the open fact up and say it in the chat, or stay silent. The
+        whole search can be replaced by a more urgent card (R2): a member's
+        stated blocker does not wait for it.
+        """
+        conversation_id = self._conversation.conversation_id
+        self._drafting = OPEN_FACT
+        try:
+            store = self._store()
+            state = await store.load_state()
+            fact = await self._open_facts.draft(
+                chat=chat,
+                members=dict(self._members()),
+                state=state,
+                today=self._today(),
+                noticed=noticed,
+                documents=[text for _, text in await store.document_texts()],
+            )
+            if fact is None:
+                logger.info("%s coordinator: no open fact to look up, staying silent", conversation_id)
+                return
+            key = claim_key(fact.request.question)
+            if key in self._looked_up:
+                logger.info("%s coordinator: this fact was already looked up", conversation_id)
+                return
+            self._looked_up.add(key)
+            language = {"it": "Italian", "en": "English"}.get(state.language, fact.request.language)
+            await self._activity("searching", "")
+            try:
+                found = await self._researcher.run(
+                    fact.request.question, complex_=fact.request.complex_, today=self._today(), language=language
+                )
+            finally:
+                await self._activity("idle", "")
+            if found.outcome is not Outcome.ANSWERED:
+                logger.info("%s coordinator: open fact %s, staying silent", conversation_id, found.outcome.value)
+                return
+            self._drafting = None  # from here on it is posted, never replaced
+            await self._mark_posted(store, message_count)
+            await self._say(f"{fact.reason}\n\n{research_text(found, it=is_italian(language))}")
+        except asyncio.CancelledError:
+            logger.info("%s coordinator: the search was replaced by a more urgent card", conversation_id)
+            raise
+        except Exception:
+            logger.exception("%s coordinator failed on %s", conversation_id, OPEN_FACT)
+        finally:
+            if self._drafting == OPEN_FACT:
                 self._drafting = None
 
 

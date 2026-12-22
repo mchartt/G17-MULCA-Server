@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from datetime import date
 
 import aiosqlite
@@ -37,7 +38,7 @@ WEB_ROSTER = {100_000_001: "Ada", 100_000_002: "Bruno"}
 DISCORD_ROSTER = {9001: "Chiara", 9002: "Dario"}
 
 
-def command(name, member, **args):
+def command(name, member, /, **args):
     return parse_incoming_message(
         {"event": "coordinator_command", "command": name, "memberId": member,
          "args": args, "requestId": "r1"}
@@ -249,6 +250,56 @@ async def test_a_closed_session_stops_receiving(tmp_path):
     await drain(discord_q)
     await web.route_coordinator(command("state", 100_000_001))
     assert not await drain(discord_q)
+
+
+async def test_the_state_lists_the_linked_channels_by_name(tmp_path):
+    group = Group(tmp_path)
+    web, web_q = await open_web_space(group)
+    discord, discord_q = group.router(DISCORD, DISCORD_ROSTER)
+
+    async def listed():
+        return [(c["channel"], c["name"], c["server"]) for c in of_type(await drain(web_q), CoordinatorStateMessage)[-1].state["channels"]]
+
+    # Not linked: its name is nobody's business yet, and nothing is sent to the web.
+    await discord.route_coordinator(command("place", 9001, name="#general", server="Group 17"))
+    assert not await drain(web_q)
+
+    await discord.route_coordinator(command("link", 9001, code="AB12CD", name="#general", server="Group 17"))
+    assert await listed() == [("discord", "#general", "Group 17")]
+
+    # The bot says the name again at every start: only a new one is news.
+    await discord.route_coordinator(command("place", 9001, name="#general", server="Group 17"))
+    assert not await drain(web_q)
+    await discord.route_coordinator(command("place", 9001, name="#team", server="Group 17"))
+    assert await listed() == [("discord", "#team", "Group 17")]
+
+    await discord.route_coordinator(command("unlink", 9001))
+    assert await listed() == []
+
+
+async def test_a_channel_moved_to_another_space_leaves_the_first_list(tmp_path):
+    group = Group(tmp_path)
+    _, web_q = await open_web_space(group)
+    other, _ = group.router("web:ZZ99ZZ", WEB_ROSTER)
+    await other.route_coordinator(command("state", 100_000_001))
+    discord, _ = group.router(DISCORD, DISCORD_ROSTER)
+    await discord.route_coordinator(command("link", 9001, code="AB12CD"))
+    await drain(web_q)
+    await discord.route_coordinator(command("link", 9001, code="ZZ99ZZ"))
+    assert of_type(await drain(web_q), CoordinatorStateMessage)[-1].state["channels"] == []
+
+
+def test_links_made_before_names_were_kept_are_still_listed(tmp_path):
+    with sqlite3.connect(tmp_path / "coord_links.sqlite3") as db:
+        db.execute(
+            "CREATE TABLE coord_link (conversation_id TEXT PRIMARY KEY, home_id TEXT NOT NULL, "
+            "linked_by INTEGER NOT NULL, linked_at REAL NOT NULL)"
+        )
+        db.execute("INSERT INTO coord_link VALUES (?, ?, 1, 5.0)", (DISCORD, WEB))
+    links = GroupLinks(tmp_path)
+    assert links.channels(WEB) == [{"channel": "discord", "name": "", "server": "", "linked_at": 5.0}]
+    assert links.rename(DISCORD, "#general", "Group 17")
+    assert links.channels(WEB)[0]["name"] == "#general"
 
 
 # ----------------------------------------------------------------------
