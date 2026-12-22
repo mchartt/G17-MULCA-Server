@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -297,6 +298,8 @@ class ProactiveWriter:
         today: date,
         decisions: list[Decision] = (),
         noticed: str = "",
+        asked: Sequence[str] = (),
+        kept: bool = False,
     ) -> ProactiveDraft | None:
         """
         A validated card for this strategy, or None (model failed twice, or
@@ -304,6 +307,8 @@ class ProactiveWriter:
         why the strategy fired, so the card is about that and not about an
         older line (21/11 live test: "someone should prepare the survey
         questions" got a card on how the group splits its tasks).
+        `asked`: what the group's other cards ask; `kept`: the need was said
+        while no card could come, and is asked only now (proactive.py, R4).
         """
         kind = STRATEGY_KINDS.get(strategy_id)
         if kind is None or not chat:
@@ -312,7 +317,7 @@ class ProactiveWriter:
         open_decisions = [d for d in decisions if d.reopened_at is None]
         if kind is ProposalKind.REVISIT and not open_decisions:
             return None  # nothing in the log to revisit: no model call
-        user = _context(chat, members, profiles, tasks, silenced_topics, today, open_decisions, noticed)
+        user = _context(chat, members, profiles, tasks, silenced_topics, today, open_decisions, noticed, asked, kept)
         for attempt in range(1, ATTEMPTS + 1):
             try:
                 data = await self._writer.call_json(system, user, SCHEMAS[kind])
@@ -327,7 +332,14 @@ class ProactiveWriter:
         return None
 
 
-def _context(chat, members, profiles, tasks, silenced_topics, today: date, decisions=(), noticed: str = "") -> str:
+KEPT_NOTE = """\
+What was noticed was said some lines ago and is asked only now, because another
+card had just come. The chat may have moved on: that alone is no reason to leave
+it out. No card if since then somebody took it, or the group settled or dropped it.
+"""
+
+
+def _context(chat, members, profiles, tasks, silenced_topics, today: date, decisions=(), noticed: str = "", asked=(), kept=False) -> str:
     """The user message: today, members with profiles, plan, silenced topics, chat."""
     by_id = {p.member_id: p for p in profiles}
     member_lines = []
@@ -362,6 +374,8 @@ def _context(chat, members, profiles, tasks, silenced_topics, today: date, decis
         f"Decisions already taken:\n" + "\n".join(decision_lines) + "\n"
         f"Topics the group asked you not to raise now (do not draft about them): {silenced}\n"
         + (f"Noticed just now: {json.dumps(' '.join(noticed.split())[:300], ensure_ascii=False)}\n" if noticed.strip() else "")
+        + (f"Other cards already ask this, never ask it again in other words: {json.dumps(list(asked)[:8], ensure_ascii=False)}\n" if asked else "")
+        + (KEPT_NOTE if kept else "")
         + f"<chat>\n" + "\n".join(chat_lines) + "\n</chat>"
     )
 

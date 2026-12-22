@@ -92,6 +92,11 @@ BUSY = "The coordinator is already working on a request for this group: its answ
 FOCUS_SECONDS = 30 * 60
 MAX_TASKS_TEXT = 4000
 MAX_QUESTION = 500
+MAX_GLIMPSED = 5
+GLIMPSED = (
+    "(what is written in a picture a member passed on in the chat. It is not part of the project and gives no "
+    "work to anybody: use it only to answer about the picture itself)"
+)
 MAX_RESEARCHES = 2  # at once per group: the others wait their turn
 NOT_SAVED = (
     "Nothing saved answers this. I can only read the plan, the milestones and the decisions the group confirmed."
@@ -140,6 +145,9 @@ class PlanCommands:
         # draft the charter card from one that is the project's assignment.
         self._keep_document = keep_document
         self._charter_from = charter_from
+        # What was written in the last pictures that did not become documents (a
+        # joke, a meme): only here, so "what does it say?" can be answered.
+        self._glimpsed: dict[str, str] = {}
         self._task: asyncio.Task | None = None
         self._dependencies: asyncio.Task | None = None
         self._owners: asyncio.Task | None = None
@@ -541,7 +549,7 @@ class PlanCommands:
             question,
             members=members,
             state=state,
-            documents=await store.document_texts(),
+            documents=self._with_glimpsed(await store.document_texts()),
             chat=chat,
             today=self._today(),
             maybe=maybe,
@@ -719,6 +727,8 @@ class PlanCommands:
             it = written_in_italian(answer.answer)
             await self._note_progress(answer, state, now)
             readable = with_read_text(readable, answer.pictures or {})
+            if not answer.relevant:
+                self._glimpse(readable)
         refused = ""
         if self._keep_document is not None and (answer is None or answer.relevant):
             for f in readable:
@@ -763,6 +773,17 @@ class PlanCommands:
         attached = {f.name for f in files}
         shown = replace(answer, answer="\n\n".join(words), documents=[d for d in answer.documents if d not in attached])
         await self._finish_files(message, said, ask_text(shown, members, it=it), remembered=answer.answer)
+
+    def _glimpse(self, files: list[AttachedFile]) -> None:
+        for f in files:
+            if f.pictures and f.text:
+                self._glimpsed.pop(f.name, None)
+                self._glimpsed[f.name] = f.text
+        self._glimpsed = dict(list(self._glimpsed.items())[-MAX_GLIMPSED:])
+
+    def _with_glimpsed(self, documents: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        known = {name for name, _ in documents}
+        return [*documents, *((name, f"{GLIMPSED}\n{text}") for name, text in self._glimpsed.items() if name not in known)]
 
     async def _note_progress(self, answer: AskAnswer, state, now: float) -> None:
         """

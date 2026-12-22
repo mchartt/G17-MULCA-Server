@@ -684,7 +684,8 @@ class PlanWriter:
                 raise ValueError("a change without a word to the member")
             if files:
                 about = data["file"]
-                relevant = about["relevant"] is True
+                # A joke is not one of the project's documents, whatever is written in it.
+                relevant = about["relevant"] is True and about["shared_as"] != "aside"
                 # Live, 22/12: a whiteboard sent with "look at this lol" became a card with four tasks.
                 work = relevant and about["shared_as"] == "work"
                 actions = file_actions([data.get("action") or {}, *data["more_actions"][:MAX_MORE_ACTIONS]]) if work else []

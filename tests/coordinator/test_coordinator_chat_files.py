@@ -120,6 +120,23 @@ async def test_only_a_file_shared_as_work_brings_cards(store):
     assert next(iter(schema["properties"])) == "file" == schema["required"][0]
 
 
+async def test_what_a_joke_picture_says_can_still_be_asked_and_is_not_kept(store):
+    """Live, 22/12: after "look at this lol", "what does this say?" got "I only see the filename"."""
+    picture = {"name": "board.png", "text": "", "chars": 0, "readable": False, "pictures": ["data:image/jpeg;base64,AAAA"]}
+    router, queue, client = make(
+        store,
+        reading("That red reminder is shouting.", shared_as="aside", pictures={"board.png": "Projector by the 4th, DON'T FORGET"}),
+        answer("It says: projector by the 4th, don't forget."),
+    )
+    await share(router, queue, picture, question="look at this lol")
+    assert (await store.load_state()).documents == []  # a joke is not a document of the project, even one about it
+    await router.route_coordinator(command("ask", 2, question="what does this say?", maybe=True))
+    await router.wait_for_background()
+    (*_, notice) = of_type(await drain(queue), CoordinatorNoticeMessage)
+    assert "projector by the 4th" in notice.text
+    assert "DON'T FORGET" in seen(client.calls[1]) and "not part of the project" in seen(client.calls[1])
+
+
 async def test_a_file_nobody_can_read_is_said_so_without_a_model_call(store):
     router, queue, client = make(store)
     notice, _ = await share(router, queue, file("song.mp3", "", readable=False))

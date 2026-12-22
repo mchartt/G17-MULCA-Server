@@ -6,10 +6,7 @@ import pytest
 
 from muca_server import run_server
 from muca_server.cognition.coordination.proactive import (
-    BLOCKER,
-    BLOCKER_MESSAGES_BETWEEN,
     MIN_MESSAGES_BETWEEN,
-    STATED_MESSAGES_BETWEEN,
     STATED_NEEDS,
 )
 from muca_server.cognition.coordination.proactive_writer import STRATEGY_KINDS
@@ -25,9 +22,9 @@ def test_the_three_yaml_files_load_in_the_lab_format():
         assert strategy is not None and strategy.modalities == frozenset({"text", "audio"})
         # Project rule 11: every trigger also says when NOT to fire.
         assert "Do NOT fire" in strategy.trigger_description
-        # Counted from every draft, posted or not: never longer than R3's gap.
-        gap = {BLOCKER: BLOCKER_MESSAGES_BETWEEN}.get(strategy_id, STATED_MESSAGES_BETWEEN if strategy_id in STATED_NEEDS else MIN_MESSAGES_BETWEEN)
-        assert strategy.cooldown_messages == gap
+        # A cooldown hides the strategy from the judge: a stated need must always reach
+        # the bridge, whose R3 and R4 put it off instead of losing it.
+        assert strategy.cooldown_messages == (0 if strategy_id in STATED_NEEDS else MIN_MESSAGES_BETWEEN)
     assert set(run_server.COORDINATOR_STRATEGY_IDS) == set(STRATEGY_KINDS)
 
 
