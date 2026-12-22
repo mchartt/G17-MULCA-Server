@@ -32,6 +32,21 @@ async def test_a_card_waits_for_people_and_comes_in_the_pause(store):
     assert len(sent) == 1
 
 
+async def test_the_time_spent_writing_the_card_counts_in_the_pause(store):
+    class SlowWriter(FakeWriter):
+        async def draft(self, *args, **kwargs):
+            await asyncio.sleep(0.4)
+            return await super().draft(*args, **kwargs)
+
+    bridge, sent, _ = make_bridge(store, SlowWriter(resting_on("we need someone for the slides")))
+    bridge._settle_seconds = 0.4
+    begun = asyncio.get_running_loop().time()
+    await start(bridge)
+    await bridge.wait()
+    assert len(sent) == 1
+    assert asyncio.get_running_loop().time() - begun < 0.7  # not 0.8: the two run together
+
+
 async def test_somebody_takes_it_meanwhile_and_no_card_comes(store):
     writer = FakeWriter(resting_on("we need someone for the slides"), None)
     bridge, sent, _ = make_bridge(store, writer)

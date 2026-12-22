@@ -63,8 +63,10 @@ rules 4.3 and 11, spec NFR3, GL4, GL10):
         hours, or until someone says it may speak again. It still answers
         whoever calls it.
 
-    R14 people first (22/12). A card or an idea waits SETTLE_SECONDS for the
-        group to answer by itself. If somebody writes meanwhile, the draft is
+    R14 people first (22/12). A card or an idea nobody asked for comes
+        after SETTLE_SECONDS of silence, so the group can answer by itself. The
+        seconds count from the last message, and the card is written meanwhile.
+        A card a member asks for (plan_commands.py) never waits. If somebody writes meanwhile, the draft is
         made again on the chat as it is now, where "I'll do it" ends in
         silence. So Cadence speaks into a pause, or, after SETTLE_ROUNDS
         drafts, about something the chat left behind, and never over people
@@ -138,7 +140,7 @@ STATED_SECONDS_BETWEEN = 120
 BLOCKER = "cs7_blockers_dependencies"
 BLOCKER_MESSAGES_BETWEEN = 2
 BLOCKER_SECONDS_BETWEEN = 60
-SETTLE_SECONDS = 25.0  # R14
+SETTLE_SECONDS = 8.0  # R14: silence since the last message, the writing of the card included
 SETTLE_ROUNDS = 3  # drafts of one card while people keep writing; then it is let go
 MAX_OPEN = 2  # R15
 REFUSED_SECONDS = 24 * 3600  # R9
@@ -234,6 +236,7 @@ class ProactiveBridge:
         self._settle_seconds = settle_seconds
         self._lines: list[ChatLine] = []  # R14: what was said since the running draft was asked for
         self._said = asyncio.Event()
+        self._last_said = time.monotonic()
         self._today = today
         self._clock = clock
         self._task: asyncio.Task | None = None
@@ -318,6 +321,7 @@ class ProactiveBridge:
             if u.speaker_id != assistant_id and u.content.strip()
         ]
         self._lines = []
+        self._last_said = time.monotonic()
         if looks_up:
             work = self._answer_open_fact
         elif has_idea:
@@ -340,15 +344,16 @@ class ProactiveBridge:
         """R14: somebody wrote or spoke in the group, whatever the judge makes of it."""
         if self._task is not None and not self._task.done() and text.strip():
             self._lines.append(ChatLine(speaker=self._name_of(speaker_id) or name, text=text, at_ms=at_ms))
+            self._last_said = time.monotonic()
             self._said.set()
 
     async def _pause(self) -> bool:
-        """Give people time to answer: True when nobody wrote, False as soon as somebody does."""
+        """Give people time to answer: True once nobody wrote for long enough, False as soon as somebody does."""
         if self._lines:
             return False
         self._said.clear()
         try:
-            await asyncio.wait_for(self._said.wait(), timeout=self._settle_seconds)
+            await asyncio.wait_for(self._said.wait(), timeout=max(0.0, self._last_said + self._settle_seconds - time.monotonic()))
         except TimeoutError:
             return True
         return False
