@@ -22,7 +22,11 @@ rules 4.3 and 11, spec NFR3, GL4, GL10):
         "I'll look at it tonight" made the CS7 on "Mathias must first send me
         the data for the RASD" be dropped 7 s later)
     R3  at least MIN_MESSAGES_BETWEEN messages since the last proactive card
-    R4  at least MIN_SECONDS_BETWEEN since the last proactive card
+    R4  at least MIN_SECONDS_BETWEEN since the last proactive card.
+        A need the group stated (STATED_NEEDS) that R2, R3 or R4 stops is put
+        off, not lost: it is asked once the seconds of R4 have passed, if it still
+        stands (`_keep`). Live, 22/12: "the poster has nobody" said ten
+        seconds after a card on the sources never got its own
     R5  never right after the agent's own message (no two in a row), except for
         STATED_NEEDS: the member who wrote in between has just said the need
     R6  "Not now": a silenced (strategy, topic) never gets a card (checked
@@ -89,9 +93,9 @@ dropped does not silence the group. Their marker is saved in the group's
 SQLite file (store.save_mark("proactive", ...)) and read back on the first offer of
 a new session, so a server restart does not reset them. The policy's own cooldown
 (`cooldown_messages` in the strategy YAML) still applies on top, and it counts
-every draft, posted or not. For STATED_NEEDS it is therefore as short as R3: at
-10 messages it kept silent what R3 let through (live, 22/12: a second agreed
-job with nobody on it, five messages after the first one's card, got nothing).
+every draft, posted or not. STATED_NEEDS have none: with it the judge is told
+not to pick the strategy at all, so a need said then never reached R3 and R4, which
+can put it off (live, 22/12).
 
 Linked groups (links.py): several channels share one project, and each has
 its own bridge. The group must still get one unsolicited card at a time, so:
@@ -108,7 +112,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import replace
+from collections import deque
+from dataclasses import dataclass, replace
 from collections.abc import Awaitable, Callable
 from datetime import date
 from enum import StrEnum
@@ -149,6 +154,9 @@ SETTLE_ROUNDS = 3  # drafts of one card while people keep writing; then it is le
 MAX_OPEN = 2  # R15
 REFUSED_SECONDS = 24 * 3600  # R9
 CHAT_WINDOW = 20  # recent messages the writer sees
+KEPT_SECONDS = 10 * 60  # a need put off is let go after this: the chat is elsewhere by then
+MAX_KEPT = 3
+KEPT_CHECK_SECONDS = 15.0  # another channel of the group may post a card meanwhile
 # R2: which draft wins when two strategies fire close together. A stated
 # blocker with a date at risk matters more than an open decision, which
 # matters more than a missing owner or a simple task to hand out.
@@ -180,6 +188,26 @@ STALE_SECONDS = 60
 
 def claim_key(text: str) -> str:
     return " ".join((text or "").lower().split())[:300]
+
+
+@dataclass(frozen=True, slots=True)
+class Kept:
+    """A need the group stated while no card could come: asked a little later (`_keep`)."""
+
+    strategy_id: str
+    chat: list[ChatLine]  # up to the line that states it
+    message_count: int
+    reason: str
+    at: float
+
+
+def _gaps(strategy_id: str) -> tuple[int, float]:
+    """R3 and R4: the messages and the seconds since the last card."""
+    if strategy_id == BLOCKER:
+        return BLOCKER_MESSAGES_BETWEEN, BLOCKER_SECONDS_BETWEEN
+    if strategy_id in STATED_NEEDS:
+        return STATED_MESSAGES_BETWEEN, STATED_SECONDS_BETWEEN
+    return MIN_MESSAGES_BETWEEN, MIN_SECONDS_BETWEEN
 
 
 class Verdict(StrEnum):
@@ -247,6 +275,11 @@ class ProactiveBridge:
         # R2: the strategy being drafted, and whether its draft is still only
         # a model call (it can then be replaced; once saving starts, never).
         self._drafting: str | None = None
+        self._running: Kept | None = None  # the stated need being drafted, put off if R2 replaces it
+        self._kept: list[Kept] = []
+        self._keeper: asyncio.Task | None = None
+        self._recent: deque[ChatLine] = deque(maxlen=CHAT_WINDOW)  # what was said, card or no card
+        self._cited: deque[tuple[str, str]] = deque(maxlen=50)  # the lines the last cards rest on
         # Message count and time of the last card posted (R3, R4).
         self._last_count: int | None = None
         self._last_at: float | None = None
@@ -314,26 +347,81 @@ class ProactiveBridge:
         await self._load_mark()
         if self._preempt(strategy_id):
             logger.info("%s coordinator: %s replaces a draft still being written", self._conversation.conversation_id, strategy_id)
-        # Not `reason`: that is the judge's own words, passed on to the writer below.
-        vetoed = self._veto(history, message_count, assistant_id, strategy_id)
-        if vetoed:
-            logger.info("%s coordinator vetoed %s: %s", self._conversation.conversation_id, strategy_id, vetoed)
-            return Verdict.VETOED
         chat = [
             ChatLine(speaker=self._name_of(u.speaker_id) or u.speaker_name or str(u.speaker_id), text=u.content, at_ms=u.timestamp_ms)
             for u in history[-CHAT_WINDOW:]
             if u.speaker_id != assistant_id and u.content.strip()
         ]
+        # Not `reason`: that is the judge's own words, passed on to the writer below.
+        vetoed = self._veto(history, message_count, assistant_id, strategy_id)
+        if vetoed:
+            logger.info("%s coordinator vetoed %s: %s", self._conversation.conversation_id, strategy_id, vetoed)
+            if vetoed.startswith(("R2", "R3", "R4")) and strategy_id in STATED_NEEDS and chat:
+                self._keep(Kept(strategy_id, chat, message_count, reason, self._clock()))
+            return Verdict.VETOED
+        self._start(strategy_id, chat, message_count, reason)
+        return Verdict.TAKEN
+
+    def _start(self, strategy_id: str, chat: list[ChatLine], message_count: int, reason: str, *, kept: bool = False) -> None:
         self._lines = []
         self._last_said = time.monotonic()
-        if looks_up:
+        self._running = Kept(strategy_id, chat, message_count, reason, self._clock()) if strategy_id in STATED_NEEDS else None
+        if strategy_id == OPEN_FACT:
             work = self._answer_open_fact
-        elif has_idea:
+        elif strategy_id == IDEA:
             work = self._offer_idea
         else:
-            work = partial(self._post, strategy_id)
+            work = partial(self._post, strategy_id, kept=kept)
         self._task = asyncio.create_task(self._work(work, chat, message_count, reason))
-        return Verdict.TAKEN
+
+    # ------------------------------------------------------------------
+    # A stated need that R2, R3 or R4 put off
+    # ------------------------------------------------------------------
+
+    def _keep(self, need: Kept) -> None:
+        self._kept = [*self._kept, need][-MAX_KEPT:]
+        if self._keeper is None or self._keeper.done():
+            self._keeper = asyncio.create_task(self._ask_kept())
+
+    async def _ask_kept(self) -> None:
+        """Ask what was put off, one card at a time, as soon as R4 allows it (its wait replaces R3's messages)."""
+        try:
+            while self._kept:
+                if self._task is not None and not self._task.done():
+                    await asyncio.wait({self._task})
+                    continue
+                await self._load_mark()
+                now = self._clock()
+                # Said again while its own card was being written: that card is enough.
+                self._kept = [
+                    need for need in self._kept
+                    if now - need.at < KEPT_SECONDS and (need.chat[-1].speaker, need.chat[-1].text[:300]) not in self._cited
+                ]
+                if now < self._quiet_until:  # R13
+                    self._kept = []
+                ready = [need for need in self._kept if self._last_at is None or now - self._last_at >= _gaps(need.strategy_id)[1]]
+                if not ready or self._listening():
+                    if self._kept:
+                        await asyncio.sleep(KEPT_CHECK_SECONDS)
+                    continue
+                if self._task is not None and not self._task.done():
+                    continue  # another card began while the marks were read
+                need = max(ready, key=lambda n: (PRIORITY.get(n.strategy_id, 0), -n.at))
+                self._kept = [other for other in self._kept if other is not need]
+                chat, since = self._until_now(need.chat)
+                logger.info("%s coordinator: %s, put off before, is asked now", self._conversation.conversation_id, need.strategy_id)
+                self._start(need.strategy_id, chat, need.message_count + since, need.reason, kept=True)
+        except Exception:
+            logger.exception("%s coordinator could not ask what was put off", self._conversation.conversation_id)
+
+    def _until_now(self, chat: list[ChatLine]) -> tuple[list[ChatLine], int]:
+        """The chat up to the need, with what was said since, and how many lines that is."""
+        recent = [(line.speaker, line.text) for line in self._recent]
+        last = (chat[-1].speaker, chat[-1].text)
+        after = len(recent) - recent[::-1].index(last) if last in recent else 0
+        known = {(line.speaker, line.text) for line in chat[-SETTLE_ROUNDS:]}
+        new = [line for line in list(self._recent)[after:] if (line.speaker, line.text) not in known]
+        return [*chat, *new][-CHAT_WINDOW:], len(new)
 
     async def _work(self, work, chat: list[ChatLine], message_count: int, reason: str) -> None:
         """Run a draft on the chat as written: spoken lines with the recogniser's mistakes corrected."""
@@ -346,8 +434,12 @@ class ProactiveBridge:
 
     def heard(self, speaker_id: int, name: str, text: str, at_ms: int) -> None:
         """R14: somebody wrote or spoke in the group, whatever the judge makes of it."""
-        if self._task is not None and not self._task.done() and text.strip():
-            self._lines.append(ChatLine(speaker=self._name_of(speaker_id) or name, text=text, at_ms=at_ms))
+        if not text.strip():
+            return
+        line = ChatLine(speaker=self._name_of(speaker_id) or name, text=text, at_ms=at_ms)
+        self._recent.append(line)
+        if self._task is not None and not self._task.done():
+            self._lines.append(line)
             self._last_said = time.monotonic()
             self._said.set()
 
@@ -459,6 +551,8 @@ class ProactiveBridge:
     async def set_quiet(self, quiet: bool) -> None:
         """R13: a member asked Cadence to be quiet, or to speak again; for the whole group, kept across restarts."""
         self._quiet_until = self._clock() + QUIET_SECONDS if quiet else 0.0
+        if quiet:
+            self._kept = []
         if quiet and self._task is not None and not self._task.done() and self._drafting is not None:
             self._task.cancel()  # what was being written is no longer wanted
         await self._store().save_mark(QUIET_MARK, 0, self._quiet_until)
@@ -530,6 +624,8 @@ class ProactiveBridge:
         self._task.cancel()
         self._task = None
         self._drafting = None
+        if self._running is not None:
+            self._keep(self._running)
         return True
 
     def _veto(self, history: list, message_count: int, assistant_id: int, strategy_id: str = "") -> str:
@@ -546,11 +642,7 @@ class ProactiveBridge:
             count, at = self._last_idea
             if self._clock() - at < IDEA_SECONDS or 0 <= message_count - count < IDEA_MESSAGES:
                 return "CS9 an idea was offered a short while ago"
-        messages, seconds = MIN_MESSAGES_BETWEEN, MIN_SECONDS_BETWEEN
-        if strategy_id == BLOCKER:
-            messages, seconds = BLOCKER_MESSAGES_BETWEEN, BLOCKER_SECONDS_BETWEEN
-        elif strategy_id in STATED_NEEDS:
-            messages, seconds = STATED_MESSAGES_BETWEEN, STATED_SECONDS_BETWEEN
+        messages, seconds = _gaps(strategy_id)
         # Below 0: the session was rebuilt and counts from the start again; R4 still holds.
         if self._last_count is not None and 0 <= message_count - self._last_count < messages:
             return "R3 too few messages since the last card"
@@ -564,8 +656,8 @@ class ProactiveBridge:
             return "R5 the agent spoke last"
         return ""
 
-    async def _post(self, strategy_id: str, chat: list[ChatLine], message_count: int, noticed: str = "") -> None:
-        """Draft, check R6 and R7, save the pending proposal, send the card."""
+    async def _post(self, strategy_id: str, chat: list[ChatLine], message_count: int, noticed: str = "", *, kept: bool = False) -> None:
+        """Draft, check R6 and R7, save the pending proposal, send the card. `kept`: a need put off before."""
         conversation_id = self._conversation.conversation_id
         try:
             store = self._store()
@@ -578,6 +670,7 @@ class ProactiveBridge:
             snoozes = await store.active_snoozes(self._clock())
             silenced = sorted(topic for sid, topic in snoozes if sid == strategy_id)
             members = dict(self._members())
+            asked = [title for card in waiting if (title := _asks(card))]
             self._drafting = strategy_id
             for turn in range(1, SETTLE_ROUNDS + 1):
                 draft = await self._writer.draft(
@@ -590,6 +683,8 @@ class ProactiveBridge:
                     today=self._today(),
                     decisions=state.decisions,
                     noticed=noticed,
+                    asked=asked,
+                    kept=kept,
                 )
                 if draft is None:
                     logger.warning("%s coordinator: no valid %s draft, staying silent", conversation_id, strategy_id)
@@ -608,7 +703,8 @@ class ProactiveBridge:
                     break
                 if await self._pause():
                     break
-                chat, noticed = await self._with_new_lines(chat), ""  # R14: people are talking, look again
+                chat = await self._with_new_lines(chat)  # R14: people are talking, look again
+                noticed = noticed if kept else ""  # what was put off is still what this card is about
             else:
                 logger.info("%s coordinator dropped %s: R14 the group is still on it", conversation_id, strategy_id)
                 return
@@ -620,6 +716,7 @@ class ProactiveBridge:
                 origin_channel="group",
             )
             await self._mark_posted(store, message_count)
+            self._cited.extend((e.speaker, e.text) for e in draft.payload.context.evidence)
             await self._send_proposal(proposal)
         except asyncio.CancelledError:
             logger.info("%s coordinator: %s draft replaced by a more urgent one", conversation_id, strategy_id)
@@ -720,6 +817,12 @@ class ProactiveBridge:
         finally:
             if self._drafting == OPEN_FACT:
                 self._drafting = None
+
+
+def _asks(card: Proposal) -> str:
+    """What a card asks, in a few words: the writer must not ask it again (R9 has the last word)."""
+    payload = card.payload
+    return str(payload.get("title") or payload.get("question") or (payload.get("context") or {}).get("topic") or "").strip()
 
 
 def _unasked(card: Proposal) -> bool:
