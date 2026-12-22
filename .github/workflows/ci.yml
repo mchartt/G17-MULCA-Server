@@ -5,7 +5,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [group17/coordinator]
+    branches: [group17/coordinator, gitlab-dev]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -35,3 +35,56 @@ jobs:
         run: >
           python -m pytest -q
           --deselect "tests/test_agents.py::test_the_assistant_takes_a_turn_once_the_client_plays_it"
+
+  # MUCA-Server alone, for running it without the web app. Pull requests only
+  # build and start it; a push to gitlab-dev also publishes it. Cadence online
+  # does not use this image: it runs G17-MULCA-Project's, which holds its own
+  # copy of this server (vendor/muca-server).
+  image:
+    name: Docker image
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io with the run's own token
+    env:
+      IMAGE: ghcr.io/mchartt/g17-mulca-server
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/gitlab-dev' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          load: true
+          tags: |
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+            ${{ env.IMAGE }}:gitlab-dev
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # An image that does not start must never reach the registry. The key is
+      # a placeholder: the server wants one to start, and calls nobody here.
+      - name: Start it and wait for an answer
+        run: |
+          docker run -d --name smoke -e OPENAI_API_KEY=placeholder -p 8000:8000 "$IMAGE:sha-$GITHUB_SHA"
+          for _ in $(seq 60); do
+            if curl -fsS http://127.0.0.1:8000/; then exit 0; fi
+            [ "$(docker inspect -f '{{.State.Running}}' smoke)" = true ] || break
+            sleep 1
+          done
+          docker logs smoke
+          exit 1
+      - name: Publish
+        if: env.PUBLISH == 'true'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:sha-$GITHUB_SHA"
+          docker push "$IMAGE:gitlab-dev"

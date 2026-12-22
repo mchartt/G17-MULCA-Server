@@ -117,6 +117,8 @@ docker build -t muca-server .
 docker run -p 8000:8000 -e OPENAI_API_KEY=... -v muca-data:/data muca-server
 ```
 
+Every push to `gitlab-dev` that passes the tests also publishes the image, so you can skip the build and run `ghcr.io/mchartt/g17-mulca-server:gitlab-dev` (or `:sha-<full commit>` for one exact version).
+
 The image keeps its SQLite files in `/data`, so mount a volume there. It also reads any Docker secret under `/run/secrets/` as the environment variable of the same name, so `OPENAI_API_KEY` can come from a secret. The swarm deployment, together with MULCA, is in MULCA's `deploy/README.md`.
 
 ## Testing
