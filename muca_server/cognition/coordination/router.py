@@ -821,8 +821,9 @@ class CoordinatorRouter:
 
     async def _on_document(self, message: CoordinatorCommandMessage) -> None:
         """
-        A member adds or removes a document Cadence reads as project context
-        (Project settings > Documents). Their own action: no card, no model.
+        A member adds or removes a document Cadence reads as project context,
+        or asks for its text (the Library opens it when there is no original
+        file). Their own action: no card, no model.
         """
         args = message.args
         if isinstance(args.get("add"), dict):
@@ -839,6 +840,10 @@ class CoordinatorRouter:
                 await self._notice(False, "No such document in this project.", message.request_id)
                 return
             await self._notice(True, "Document removed: Cadence no longer reads it.", message.request_id)
+        elif args.get("read"):
+            text = await self._store_now().document_text(str(args["read"]))
+            await self._notice(text is not None, "No such document in this project." if text is None else text, message.request_id)
+            return
         else:
             await self._notice(False, "Say which document to add or remove.", message.request_id)
             return
@@ -906,6 +911,8 @@ class CoordinatorRouter:
                     str(document.get("name", "")), str(document.get("text", "")), message.member_id,
                     file_id(document.get("file")),
                 )
+        if description or message.args.get("documents"):
+            await self._send_state("")  # the Library shows them now, not after the next change
         self._kickoff = asyncio.create_task(self._run_kickoff(message, text))
 
     async def _run_kickoff(self, message: CoordinatorCommandMessage, text: str) -> None:

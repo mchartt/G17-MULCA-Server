@@ -100,7 +100,8 @@ class CoordinatorCommandMessage(CoordinatorIncomingMessage):
     # approach (additive, CS-OPEN-01): no args; "Plan together": Cadence asks the
     # group how it wants to plan the work, then sums the answers up in a card.
     # document (additive): args.add = {name, text} keeps a document's text as
-    # project context; args.remove = its id. kickoff may also carry
+    # project context; args.remove = its id; args.read = its id, answered with a
+    # notice whose text is the whole text kept. kickoff may also carry
     # args.documents = [{name, text}] and args.description, kept the same way.
     # reflection (additive): args.week = a YYYY-MM-DD day of the week (default
     # this week) -> a notice with `reflection` (reflection.py); group-level only.

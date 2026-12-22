@@ -108,6 +108,20 @@ async def test_a_document_is_kept_listed_without_its_text_and_removed(store):
     assert client.calls == []
 
 
+async def test_the_whole_text_of_a_document_is_given_to_who_asks_and_nothing_changes(store):
+    router, queue, client = make(store)
+    text = "Class project.\n\n" + "A line of the brief. " * 200
+    await router.route_coordinator(command("document", add={"name": "Project description", "text": text}))
+    kept = of_type(await drain(queue), CoordinatorStateMessage)[-1].state["documents"][0]
+    await router.route_coordinator(command("document", read=kept["document_id"]))
+    sent = await drain(queue)
+    assert [m.text for m in of_type(sent, CoordinatorNoticeMessage)] == [(await store.document_texts())[0][1]]
+    assert of_type(sent, CoordinatorStateMessage) == []
+    await router.route_coordinator(command("document", read="nope"))
+    assert not (await last_notice(queue)).ok
+    assert client.calls == []
+
+
 async def test_a_document_needs_a_name_and_text_and_is_trimmed_to_the_limit(store):
     router, queue, _ = make(store)
     for bad in ({"name": "", "text": "x"}, {"name": "A", "text": "   "}, "not a dict"):
@@ -141,6 +155,9 @@ async def test_kickoff_keeps_the_description_and_the_documents_of_the_setup_desk
             documents=[{"name": "assignment.txt", "text": "Deliver by 2 December."}, "junk"],
         )
     )
+    # The Library shows them at once: nobody waits for the next change of the plan.
+    shown = of_type(await drain(queue), CoordinatorStateMessage)[0].state["documents"]
+    assert [d["name"] for d in shown] == ["Project description", "assignment.txt"]
     await router.wait_for_background()
     assert await store.document_texts() == [
         ("Project description", "AUI prototype."),
