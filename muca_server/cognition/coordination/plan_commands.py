@@ -718,7 +718,7 @@ class PlanCommands:
         cards, refusals = [], []
         names = ", ".join(f"«{f.name}»" if it else f"“{f.name}”" for f in readable)
         asker = members.get(message.member_id, "")
-        rationale = (f"Da {names}, condiviso da {asker} in chat." if it else f"From {names}, shared by {asker} in the chat.")
+        rationale = (f"Da {names}, {'condiviso' if len(readable) == 1 else 'condivisi'} da {asker} in chat." if it else f"From {names}, shared by {asker} in the chat.")
         for action in (answer.action, *answer.more):
             if action is None:
                 continue
