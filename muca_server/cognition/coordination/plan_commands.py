@@ -75,6 +75,7 @@ from .attached_files import AttachedFile, attached_files, file_notes, with_read_
 from .photo_request import look_request
 from .plan_writer import AskAnswer, PlanWriter, ResearchRequest, WhyAnswer
 from .proposals import ProposalService, new_id
+from .quiet import quiet_reply, quiet_request
 from .writer import MAX_RATIONALE_CHARS, check_rationale
 from .web_research import WebResearcher, asks_to_search_again, is_italian, research_text
 from .wording import italian, localize, sources_label, written_in_italian
@@ -549,6 +550,9 @@ class PlanCommands:
             focus=self.focus(message.member_id),
             checkins=_checkin_lines(ledger, state, members, now),
         )
+        if answer is None and not maybe and (quiet := quiet_request(question)) is not None:
+            # R13 is already on (or off): only the words are missing.
+            answer = AskAnswer(quiet_reply(quiet, state.language, question), [], [], [])
         if answer is not None:
             # What this answer was about becomes the member's focus: the task its
             # action changes, else the one task it named (a list keeps the old one).

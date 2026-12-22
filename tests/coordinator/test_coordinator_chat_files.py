@@ -21,14 +21,14 @@ from .test_coordinator_router import click, command, make_router, of_type
 NONE = answer("x")["action"]
 
 
-def reading(text, *actions, relevant=True, assignment=False, pictures=None, **sources):
+def reading(text, *actions, relevant=True, assignment=False, pictures=None, shared_as="work", **sources):
     """What the model says of a message with files."""
     first, *more = actions or (None,)
     return {
         **answer(text, first, **sources),
         "more_actions": [{**NONE, **a} for a in more],
         "pictures": [{"name": n, "text": t} for n, t in (pictures or {}).items()],
-        "file": {"relevant": relevant, "assignment": assignment},
+        "file": {"shared_as": shared_as, "relevant": relevant, "assignment": assignment},
     }
 
 
@@ -98,6 +98,26 @@ async def test_a_file_not_about_the_project_is_not_kept_and_silent_unless_cadenc
     notice, _ = await share(router, queue, file("ticket.pdf"), question="what is this?")
     assert "train ticket" in notice.text and "documents" not in notice.text
     assert (await store.load_state()).documents == []
+
+
+async def test_only_a_file_shared_as_work_brings_cards(store):
+    """Live, 22/12: a whiteboard sent with "look at this lol" became a card with four tasks."""
+    tasks = {"kind": "plan", "items": [{"title": "Book the projector", "owner_id": None, "due_date": None},
+                                       {"title": "Prepare the slides", "owner_id": None, "due_date": None}]}
+    router, queue, client = make(
+        store,
+        reading("That red reminder is shouting.", tasks, shared_as="aside", assignment=True),
+        reading("Is this board yours?", tasks, shared_as="unsure"),
+        reading("Two new tasks, on the card.", tasks),
+    )
+    for question in ("look at this lol", ""):
+        notice, cards = await share(router, queue, file("board.txt", "Projector, slides"), question=question)
+        assert notice.ok and notice.text and cards == []
+    _, cards = await share(router, queue, file("board.txt", "Projector, slides"), question="here is our board")
+    assert [c["kind"] for c in cards] == ["plan"]
+    # The model settles what the file is before it writes the answer.
+    schema = client.calls[0]["response_format"]["json_schema"]["schema"]
+    assert next(iter(schema["properties"])) == "file" == schema["required"][0]
 
 
 async def test_a_file_nobody_can_read_is_said_so_without_a_model_call(store):

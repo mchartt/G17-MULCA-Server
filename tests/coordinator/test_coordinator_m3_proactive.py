@@ -131,6 +131,21 @@ async def test_r2_one_draft_at_a_time(store):
     assert len(sent) == 1
 
 
+async def test_r5_a_need_just_stated_is_not_lost_because_cadence_spoke_before_it(store):
+    """Live, 22/12: "it still has no owner", written under an answer to somebody else, never got its card."""
+    history = [utter(1, "Cadence, what is due first?"), utter(0, "The report."), utter(2, "nobody has taken the poster yet")]
+    bridge, sent, _ = make_bridge(store, FakeWriter(deleg_draft("a")))
+    assert await offer(bridge, CS2, history=history) is Verdict.VETOED and sent == []  # Cadence's own thought waits
+    assert await offer(bridge, CS5, history=history) is Verdict.TAKEN and len(sent) == 1
+
+
+async def test_r3_a_count_that_starts_again_does_not_silence_the_group(store):
+    bridge, sent, clock = make_bridge(store, FakeWriter(deleg_draft("a"), deleg_draft("b")))
+    assert await offer(bridge, count=200) is Verdict.TAKEN
+    clock.now += MIN_SECONDS_BETWEEN + 1
+    assert await offer(bridge, count=3) is Verdict.TAKEN and len(sent) == 2
+
+
 async def test_r3_r4_ten_messages_and_five_minutes_between_cards(store):
     bridge, sent, clock = make_bridge(store, FakeWriter(deleg_draft("a"), deleg_draft("b")))
     assert await offer(bridge, count=20) is Verdict.TAKEN
