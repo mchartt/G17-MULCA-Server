@@ -7,14 +7,17 @@ in the SDK would break these tests the same way it would break the real
 code.
 """
 
+import asyncio
 import json
 
+import pytest
 from openai.types.realtime.realtime_error_event import RealtimeErrorEvent
 from openai.types.realtime.response_done_event import ResponseDoneEvent
 from openai.types.realtime.response_function_call_arguments_done_event import (
     ResponseFunctionCallArgumentsDoneEvent,
 )
 
+from muca_server.agents.openai import intervention_agent
 from muca_server.agents.openai.intervention_agent import (
     TOOL_NAME,
     InterventionAgentOpenAI,
@@ -271,9 +274,20 @@ class FakeResponse:
         self.cancelled += 1
 
 
+class FakeItems:
+    async def create(self, **kwargs) -> None:
+        pass
+
+
+class FakeConversation:
+    def __init__(self) -> None:
+        self.item = FakeItems()
+
+
 class FakeConnection:
     def __init__(self) -> None:
         self.response = FakeResponse()
+        self.conversation = FakeConversation()
 
 
 async def test_turns_during_a_judgement_are_judged_once_after_it_not_cancelled():
@@ -298,3 +312,67 @@ async def test_turns_during_a_judgement_are_judged_once_after_it_not_cancelled()
     assert responses.created == 2
     assert decisions == [None, None]
     assert not agent._response_active
+
+
+def ended(status: str) -> ResponseDoneEvent:
+    from openai.types.realtime import RealtimeResponse
+
+    return ResponseDoneEvent.model_construct(
+        type="response.done",
+        event_id="e6",
+        response=RealtimeResponse.model_construct(status=status, status_details=None, usage=None),
+    )
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(intervention_agent, "JUDGE_SECONDS", 0.05)
+    monkeypatch.setattr(intervention_agent, "RETRY_SECONDS", 0.0)
+
+
+async def judging(agent):
+    decisions = await record_decisions(agent)
+    agent._connection = FakeConnection()
+    await agent.trigger_response()
+    return decisions, agent._connection.response
+
+
+FIRES = {"strategy_id": "respond_when_addressed", "prompt_fragment": "asked"}
+
+
+@pytest.mark.parametrize("failure", ["failed", "incomplete", "error"])
+async def test_a_failed_judgement_is_asked_once_more_and_is_not_a_silence(quick, failure):
+    """
+    A rate limit or a server error ends the response with status "failed": it
+    used to be read as "nothing to say", so a card was lost with no trace.
+    """
+    agent = make_agent()
+    decisions, responses = await judging(agent)
+
+    await agent._interpret(error_event() if failure == "error" else ended(failure))
+    await asyncio.sleep(0.01)
+    assert (responses.created, decisions) == (2, [])
+
+    await agent._interpret(ended("cancelled"))  # the first one, if it was still running
+    assert decisions == [] and agent._response_active
+
+    await agent._interpret(tool_call_event(arguments=FIRES))
+    await agent._interpret(ended("completed"))
+    assert [d.strategy_id for d in decisions] == ["respond_when_addressed"]
+    await asyncio.sleep(0.1)
+    assert len(decisions) == 1 and responses.created == 2  # nobody is waiting for it any more
+
+
+async def test_a_judgement_that_never_comes_does_not_mute_the_session(quick):
+    """With no answer the agent stayed "busy", and every later turn waited for it."""
+    agent = make_agent()
+    decisions, responses = await judging(agent)
+    await agent.trigger_response()  # another turn meanwhile
+
+    await asyncio.sleep(0.13)
+    assert decisions[:1] == [None]  # after two tries the turn goes on
+    assert responses.created == 3  # and the newer turn is judged
+
+    await agent._interpret(tool_call_event(arguments=FIRES))
+    await agent._interpret(ended("completed"))
+    assert decisions[-1].strategy_id == "respond_when_addressed" and not agent._response_active
