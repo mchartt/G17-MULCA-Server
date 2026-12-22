@@ -317,10 +317,14 @@ class SessionRuntime:
         for task in self._tasks:
             task.cancel()
 
-        await asyncio.gather(
-            *self._tasks,
-            return_exceptions=True,
-        )
+        # Not gather: when this close is cancelled too, gather raises the
+        # cancellation of the send loop in place of its own, and whoever
+        # cancelled the session does not recognise it.
+        if self._tasks:
+            done, _ = await asyncio.wait(self._tasks)
+            for task in done:
+                if not task.cancelled():
+                    task.exception()  # read, so asyncio does not log it as lost
 
         self._tasks.clear()
 
