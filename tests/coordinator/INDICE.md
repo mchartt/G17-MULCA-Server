@@ -17,3 +17,7 @@ lab's test files of the same name (pytest needs unique names).
 | `test_coordinator_router.py` | Forwards everything else to the Conversation; kickoff → card → confirm saves the charter; non-member click refused; kickoff without text; model down → "not available"; profile saved, bad profile explained, non-member refused; state with request id; DMs and ephemeral sessions refused; unexpected error never breaks the chat. |
 | `test_coordinator_protocol.py` | Exact JSON of the five events; defaults; invalid messages refused; existing messages still parse. |
 | `test_coordinator_switch.py` | **Switch off by default**; off builds no coordinator; off the router is the plain `Conversation`; off the new events are ignored without error; **on, kickoff and confirm work over a real WebSocket** and are saved in the conversation's SQLite file. |
+| `test_coordinator_people_first.py` | R14: a card waits for the pause, somebody's "I'll do it" ends in silence, a group still talking about it is left alone; R15: two unanswered cards stop the third; R9: a refused card does not come back the same day, the same work in other words is the same work. |
+| `test_coordinator_nuances.py`, `test_coordinator_idea.py`, `test_coordinator_photo_request.py` | Short follow-ups, CS9 and R13, photos meant for Cadence. |
+| `test_coordinator_spoken_text.py` | The corrected spoken line: order kept, the call never waits, 1 s at most for readers, changed numbers or names refused. |
+| `test_coordinator_research_memory.py` | A web answer found again, its age limits, "search again". |

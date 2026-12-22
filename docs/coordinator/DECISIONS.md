@@ -568,3 +568,26 @@ Evidence and runs: `CONVERSATION_EVAL.md`.
 - **Privacy:** on Azure the question goes through Bing and may leave the Azure
   compliance boundary (Microsoft's notice).
 - **Measured:** `WEB_RESEARCH_EVAL.md`.
+
+## 2026-12-22 · People first: Cadence speaks into a pause
+
+- **Decision (Adolf Fitness):** Cadence proposes on its own when it is needed
+  and never annoys. Four whole chats played with the real model showed three
+  cards that came too early or twice, so the rules are now in code:
+  - R9 wider: the same work, in another card type or in other words, is not
+    asked twice; a refused card does not come back for 24 hours.
+  - R13: a request to stay quiet, in plain words, is obeyed.
+  - R14: a card or an idea waits 25 s for the group to answer by itself. If
+    people write meanwhile, the draft is made again; after three drafts on
+    the same open discussion it is let go. A stated blocker does not wait.
+  - R15: at most two unasked cards wait for an answer (blockers excepted).
+- **Cost of the choice:** every unasked card comes at least 25 s after the
+  message that caused it.
+- **CS9 (`idea.py`):** one idea when the group says it is stuck.
+- **Photos:** Cadence also looks at a photo when the words around it ask for
+  it without its name (`look`). An unclear case is left alone.
+- **Spoken lines** are corrected by a small model beside the call, before the
+  coordinator reads them. The reader waits 1 s at most.
+- **Web answers** are kept and reused for 7 days (1 day for moving topics).
+- **Answers** may use steps, tables and formulas where they help.
+- **Measured:** `NUANCE_EVAL.md`.

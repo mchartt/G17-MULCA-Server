@@ -1,0 +1,24 @@
+id: cs9_offer_idea
+# Typed only: an idea is a message to read, never something said in a call.
+modalities: [text]
+# Group Coordinator: the group is stuck for an idea. Answered with one chat
+# message that offers one, or with silence (cognition/coordination/idea.py).
+trigger_description: >
+  The members say, about the project work, that they do not know how to go on
+  and nobody has a proposal: "we have no idea where to start", "non mi viene
+  in mente niente", "boh, siamo bloccati su come fare i test", the same problem
+  tried several times with no way out, or a question about how to do the work
+  left with only "no idea" and "same here" as replies.
+  Do NOT fire for: a group that is proposing ideas, even rough ones; someone
+  who has just suggested a way forward or said they will think about it; a
+  choice between options already on the table (that is a decision to close); a
+  task that waits for another task or person (that is a blocker); a missing
+  fact a web page can settle; a matter of taste; venting, jokes, tiredness,
+  small talk; one person's silence; a message addressed to a member by name
+  that they can still answer; a request not to be interrupted.
+cooldown_messages: 20
+trigger_variables: []
+prompt_template: |
+  The group is stuck for an idea. {prompt_fragment}
+  In one short sentence starting with your reason, offer one concrete idea and
+  ask if it helps.

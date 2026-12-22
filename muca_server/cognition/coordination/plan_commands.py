@@ -72,10 +72,11 @@ from .plan_writes import topic_key
 from .ask_action import AskAction
 from .ask_cards import DEPENDENCY_STRATEGY, action_draft, card_line
 from .attached_files import AttachedFile, attached_files, file_notes, with_read_text
+from .photo_request import look_request
 from .plan_writer import AskAnswer, PlanWriter, ResearchRequest, WhyAnswer
 from .proposals import ProposalService, new_id
 from .writer import MAX_RATIONALE_CHARS, check_rationale
-from .web_research import WebResearcher, is_italian, research_text
+from .web_research import WebResearcher, asks_to_search_again, is_italian, research_text
 from .wording import italian, localize, sources_label, written_in_italian
 from .store import CoordinationStore, DependencyError
 
@@ -187,6 +188,14 @@ class PlanCommands:
     async def _queued_ask(self, message) -> None:
         async with self._ask_lock:
             await self._run(self._ask, message)
+
+    async def asks_to_look(self, message) -> bool:
+        """Command "look": is this member asking Cadence to look at a photo? (photo_request.py)"""
+        members = self._participants()
+        chat = await self._recent_chat() if self._recent_chat is not None else []
+        return await self._writer.asks_to_look(
+            look_request(message.args, sender=members.get(message.member_id, "a member"), members=list(members.values()), chat=chat)
+        )
 
     def focus(self, member_id: int) -> str | None:
         """The task id this member was last talking about, if recent."""
@@ -639,14 +648,17 @@ class PlanCommands:
                     else "I won't search the web for this: the question would carry private data of the group. Ask it again without names, contacts or project texts."
                 )
             else:
-                async with self._research_slots:
-                    await self._show("searching", message.request_id)
-                    try:
-                        found = await self._researcher.run(
-                            wanted.question, complex_=wanted.complex_, today=self._today(), language=wanted.language
-                        )
-                    finally:
-                        await self._show("idle", message.request_id)
+                again = asks_to_search_again(str(message.args.get("question") or ""))
+                found = None if again else await self._researcher.recall(wanted.question, language=wanted.language)
+                if found is None:
+                    async with self._research_slots:
+                        await self._show("searching", message.request_id)
+                        try:
+                            found = await self._researcher.run(
+                                wanted.question, complex_=wanted.complex_, today=self._today(), language=wanted.language
+                            )
+                        finally:
+                            await self._show("idle", message.request_id)
                 text = research_text(found, it=it)
                 memory = found.text or text  # the chat's memory keeps the answer with its marks, not the links
             if self._remember is not None:

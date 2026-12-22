@@ -93,6 +93,9 @@ COORDINATOR_STRATEGY_IDS = [
     "cs7_blockers_dependencies",
     "cs3_reopened_decision",
 ]
+# Answered with a chat message, not a card: one idea when the group is stuck
+# (cognition/coordination/idea.py).
+IDEA_STRATEGY_IDS = ["cs9_offer_idea"]
 # Added too when web research is on (MUCA_COORDINATOR_WEB_RESEARCH): answered
 # with a sourced chat message, not a card (cognition/coordination/open_fact.py).
 RESEARCH_STRATEGY_IDS = ["cs8_open_fact"]
@@ -115,7 +118,7 @@ def ambient_strategy_ids(coordinator_enabled: bool, web_research: bool = False) 
     if not coordinator_enabled:
         return list(ACTIVE_STRATEGY_IDS)
     solicited = [sid for sid in ACTIVE_STRATEGY_IDS if sid not in PROACTIVE_STRATEGY_IDS]
-    return solicited + COORDINATOR_STRATEGY_IDS + (RESEARCH_STRATEGY_IDS if web_research else [])
+    return solicited + COORDINATOR_STRATEGY_IDS + IDEA_STRATEGY_IDS + (RESEARCH_STRATEGY_IDS if web_research else [])
 
 # "ambient": every turn is judged, as above. "toggle"/
 # "transcribe": the intervention agent is only consulted inside a window
@@ -171,7 +174,7 @@ def build_app():
     coordinator_settings = CoordinatorSettings.from_env(os.environ)
     logger.info("Group Coordinator: %s", "on" if coordinator_settings.enabled else "off")
     logger.info("Web research: %s", "on" if coordinator_settings.web_research else "off")
-    coordinator_ids = COORDINATOR_STRATEGY_IDS if coordinator_settings.enabled else []
+    coordinator_ids = COORDINATOR_STRATEGY_IDS + IDEA_STRATEGY_IDS if coordinator_settings.enabled else []
     if coordinator_settings.web_research:
         coordinator_ids = coordinator_ids + RESEARCH_STRATEGY_IDS
     strategy_store = load_strategy_store(

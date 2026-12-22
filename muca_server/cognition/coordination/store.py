@@ -366,6 +366,18 @@ class CoordinationStore:
             await db.close()
         return [_proposal_from_row(row) for row in rows]
 
+    async def refused_proposals(self, since: float) -> list[Proposal]:
+        """The cards the group said no or "not now" to since then (R9: the same thing is not asked again)."""
+        db = await self._connect()
+        db.row_factory = aiosqlite.Row
+        try:
+            rows = await _all_params(
+                db, "SELECT * FROM coord_proposal WHERE status IN ('rejected', 'snoozed') AND resolved_at > ?", (since,)
+            )
+        finally:
+            await db.close()
+        return [_proposal_from_row(row) for row in rows]
+
     async def resolve_proposal(
         self,
         proposal_id: str,

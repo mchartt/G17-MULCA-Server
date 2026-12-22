@@ -19,6 +19,9 @@ Still to be created (planned, not yet written):
 |---|---|
 | `DEMO_SCRIPT.md` — exact steps and messages of every demo scenario | M5 |
 
+`NUANCE_EVAL.md`: how Cadence behaves on nuances and whole chats, and how good
+and how fast the correction of spoken lines is, with the real model.
+
 Related code outside this folder:
 
 - `scripts/azure_probe.py` — calls each model once on Azure (see `scripts/INDICE.md`).

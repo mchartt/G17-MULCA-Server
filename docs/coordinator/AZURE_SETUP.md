@@ -140,6 +140,7 @@ Do not paste the key in chat.
 | `AZURE_OPENAI_ENDPOINT` | probe, `run_server.py` | resource URL, no path |
 | `MUCA_COORDINATOR_MODEL` | coordinator settings | text model of the cards (default `gpt-4o`) |
 | `MUCA_SUMMARY_MODEL` | `run_server.py` | everyday summaries (default `gpt-4o`) |
+| `MUCA_COORDINATOR_SPOKEN_MODEL` | coordinator settings | corrects spoken lines before the coordinator reads them (default: `MUCA_SUMMARY_MODEL`; `off` disables it) |
 | `MUCA_DAILY_SUMMARY_MODEL` | `run_server.py` | daily summary (default `gpt-5`) |
 | `AZURE_OPENAI_API_KEY` | probe now, `run_server.py` from M1 | resource key |
 | `OPENAI_API_KEY` | `run_server.py:131` today | unchanged default: if the Azure pair is not set, the server behaves exactly as today |
