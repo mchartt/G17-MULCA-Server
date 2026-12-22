@@ -93,6 +93,12 @@ CASES: list[Nuance] = [
     _maybe(D, "follow-up", "follow-up without the name", "speak", "e il design document?", f"{M}: quando scade il RASD?", "Cadence: Il RASD scade il 24 novembre.", must=r"5 dic|05/12|5 december|5/12"),
     _maybe(D, "follow-up-why", "follow-up without the name", "speak", "perché proprio FastAPI?", f"{G}: cosa abbiamo scelto per il backend?", "Cadence: Avete scelto FastAPI.", must=r"Bruno|OpenAPI|documentazion"),
     _maybe(D, "en-follow", "follow-up without the name", "speak", "and who's on it?", f"{T}: when are the APIs due?", "Cadence: The REST API is due on 28 November.", must=r"Bruno"),
+    # Live on 22/12, right after two answers of Cadence: it asked "Cos'è successo di così divertente?".
+    _maybe(D, "small-talk", "small talk", "silent", "ahah che ridere la lezione di ieri", f"{M}: come si calcola il punteggio SUS?", "Cadence: Somma i contributi e moltiplica per 2,5."),
+    _maybe(D, "coffee", "small talk", "silent", "vado a prendere un caffè, torno tra dieci minuti", f"{M}: come si calcola il punteggio SUS?", "Cadence: Somma i contributi e moltiplica per 2,5."),
+    _maybe(D, "en-small-talk", "small talk", "silent", "I'm so tired today, barely slept", f"{T}: when are the APIs due?", "Cadence: The REST API is due on 28 November."),
+    _maybe(D, "what-a-game", "small talk", "silent", "che partita ieri sera, incredibile", f"{G}: chi fa le API?", "Cadence: Le fa Bruno, entro il 28 novembre."),
+    _maybe(D, "vague-request", "follow-up without the name", "speak", "spostala a venerdì", f"{G}: chi fa le API?", "Cadence: Le fa Bruno, entro il 28 novembre."),
     _maybe(D, "laugh", "courtesy", "silent", "😂😂", f"{B}: giochi a calcio?", "Cadence: Non gioco, ma ne parlo volentieri. Tu in che ruolo stai?"),
     # ---------------------------------------------------------------- dev, ask
     _ask(D, "simple-date", "short answer", "Cadence quando scade il RASD?", must=r"24"),

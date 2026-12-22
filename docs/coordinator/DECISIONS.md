@@ -592,4 +592,7 @@ Evidence and runs: `CONVERSATION_EVAL.md`.
   coordinator reads them. The reader waits 1 s at most.
 - **Web answers** are kept and reused for 7 days (1 day for moving topics).
 - **Answers** may use steps, tables and formulas where they help.
+- **Small talk after an answer:** without its name, Cadence asks a question
+  back only when the member asked for something, spoke of the plan, or was
+  answering Cadence's own question (`plan_writer._may_ask_back`).
 - **Measured:** `NUANCE_EVAL.md`.
