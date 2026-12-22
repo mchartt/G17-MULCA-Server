@@ -685,11 +685,13 @@ class PlanWriter:
             if files:
                 about = data["file"]
                 relevant = about["relevant"] is True
-                actions = file_actions([data.get("action") or {}, *data["more_actions"][:MAX_MORE_ACTIONS]]) if relevant else []
+                # Live, 22/12: a whiteboard sent with "look at this lol" became a card with four tasks.
+                work = relevant and about["shared_as"] == "work"
+                actions = file_actions([data.get("action") or {}, *data["more_actions"][:MAX_MORE_ACTIONS]]) if work else []
                 return AskAnswer(
                     found.answer, found.tasks, found.milestones, found.decisions, found.documents,
                     actions[0] if actions else None, progress_pair, tuple(actions[1:]), relevant,
-                    relevant and about["assignment"] is True,
+                    work and about["assignment"] is True,
                     {str(p["name"]): str(p["text"]) for p in data["pictures"]},
                 )
             return AskAnswer(
