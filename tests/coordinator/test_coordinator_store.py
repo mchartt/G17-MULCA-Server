@@ -171,3 +171,10 @@ async def test_shares_the_conversation_file_with_the_episodic_store(tmp_path):
     assert (await coordination.load_state()).members[0].display_name == "Ada"
     rows = await episodic.recall_recent("channel:42", limit=5)
     assert [r.content for r in rows] == ["hello"]
+
+
+async def test_the_state_carries_only_the_opening_of_a_document(store):
+    await store.add_document("d1", "notes.md", "Notes\n" + "x" * 1000, None, 1.0)
+    (document,) = (await store.load_state()).documents
+    assert document.chars == 1006
+    assert document.opening == "Notes\n" + "x" * 394

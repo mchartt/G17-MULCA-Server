@@ -26,6 +26,7 @@ import aiosqlite
 
 from .plan_writes import DependencyError, check_dependencies
 from .models import (
+    OPENING_CHARS,
     Charter,
     Decision,
     MemberProfile,
@@ -845,11 +846,15 @@ class CoordinationStore:
                     document_id=row["document_id"],
                     name=row["name"],
                     chars=row["chars"],
+                    opening=row["opening"],
                     added_by=row["added_by"],
                     added_at=row["added_at"],
                 )
-                for row in await _all(
-                    db, "SELECT document_id, name, length(text) AS chars, added_by, added_at FROM coord_document ORDER BY added_at"
+                for row in await _all_params(
+                    db,
+                    "SELECT document_id, name, length(text) AS chars, substr(text, 1, ?) AS opening, added_by, added_at"
+                    " FROM coord_document ORDER BY added_at",
+                    (OPENING_CHARS,),
                 )
             ]
             language_rows = await _all(db, "SELECT value FROM coord_setting WHERE name = 'language'")
