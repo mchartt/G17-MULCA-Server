@@ -61,6 +61,16 @@ FORCED_TOOL_V2 = os.environ.get("MUCA_WAKE_V2_FORCED_TOOL", "1") != "0"
 INTERVENTION_TOKEN_LIMIT = 24_000
 
 
+# A judgement the provider fails, cuts short or never finishes is asked once
+# more, and logged: taken for "nothing to say", as it was, one lost answer
+# muted every strategy without a trace, and with no answer at all every later
+# turn of the session waited for it. Both tries fit in the policy's turn
+# timeout (30 s).
+JUDGE_TRIES = 2
+JUDGE_SECONDS = 12.0
+RETRY_SECONDS = 1.0
+
+
 HISTORY_NOTE = (
     "This session keeps growing for as long as the conversation "
     "lasts, so most of what you see below at any given moment is "
@@ -112,6 +122,8 @@ class InterventionAgentOpenAI(AuxiliaryAgent):
         # A turn arrived while a judgement was running: judge once more
         # when it ends, rather than cancelling it.
         self._rejudge = False
+        self._tries = 0  # of the judgement in flight
+        self._watch: asyncio.Task[None] | None = None
         # The session's messages, oldest first, for trim_context.
         self._item_ids: list[str] = []
 
@@ -176,6 +188,7 @@ class InterventionAgentOpenAI(AuxiliaryAgent):
             self.log_label,
             self.cost_usd,
         )
+        self._stop_watching()
         if self._receive_task is not None:
             self._receive_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -228,7 +241,48 @@ class InterventionAgentOpenAI(AuxiliaryAgent):
         # Set before the await, so a turn arriving meanwhile is coalesced
         # (trigger_response below) instead of creating a second response.
         self._response_active = True
+        self._tries = 1
+        self._stop_watching()
+        self._watch = asyncio.create_task(self._watch_judgement())
         await self._connection.response.create()
+
+    def _stop_watching(self) -> None:
+        if self._watch is not None and self._watch is not asyncio.current_task():
+            self._watch.cancel()
+        self._watch = None
+
+    async def _watch_judgement(self) -> None:
+        """Ask again for a judgement that does not come, then let the turn go."""
+        await asyncio.sleep(JUDGE_SECONDS)
+        await self._judgement_failed(f"no answer in {JUDGE_SECONDS:.0f} s")
+
+    async def _judgement_failed(self, reason: str) -> None:
+        self._stop_watching()
+        self._pending_signal = None
+        again = self._tries < JUDGE_TRIES and self._connection is not None
+        logger.warning(
+            "%s judgement failed (%s), %s",
+            self.log_label,
+            reason,
+            "asking once more" if again else "the turn goes on without it",
+        )
+        if again:
+            self._tries += 1
+            # Not awaited here: this can run inside the receive loop.
+            self._watch = asyncio.create_task(self._ask_once_more())
+            return
+        self._response_active = False
+        await self._signal_decision(None)
+        await self._judge_again_if_asked()
+
+    async def _ask_once_more(self) -> None:
+        # What is still running, if anything, would only answer twice.
+        with suppress(Exception):
+            await self._connection.response.cancel()
+        await asyncio.sleep(RETRY_SECONDS)
+        with suppress(Exception):  # a lost connection is reported by the receive loop
+            await self._connection.response.create()
+        await self._watch_judgement()
 
     async def trigger_response(self, **kwargs) -> None:
         # Never cancels: a cancelled judgement is still billed in full,
@@ -324,11 +378,8 @@ class InterventionAgentOpenAI(AuxiliaryAgent):
             if not self._response_active:
                 return
 
-            # Terminal for this judgement, same as response.done below.
-            self._response_active = False
-            self._pending_signal = None
-            await self._signal_decision(None)
-            await self._judge_again_if_asked()
+            # Terminal for this judgement, same as a failed response below.
+            await self._judgement_failed(error_code(event.error) or "provider error")
             return
 
         if (
@@ -356,6 +407,13 @@ class InterventionAgentOpenAI(AuxiliaryAgent):
         if event.type == "response.done":
             log_usage(self, self._model, event.response)
             await trim_context(self, event.response, INTERVENTION_TOKEN_LIMIT)
+            status = getattr(event.response, "status", None)
+            if status == "cancelled":  # by _ask_once_more: the new one answers
+                return
+            if status in ("failed", "incomplete") and self._pending_signal is None:
+                await self._judgement_failed(f"{status}: {getattr(event.response, 'status_details', None)}")
+                return
+            self._stop_watching()
             self._response_active = False
             signal, self._pending_signal = (
                 self._pending_signal,
