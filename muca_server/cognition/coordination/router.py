@@ -87,7 +87,7 @@ from .quiet import quiet_request
 from .plan_writer import PlanWriter, plan_lines
 from .plan_writes import topic_key
 from .progress import ProgressMonitor, timezone_from
-from .proactive import ProactiveBridge, claim_key
+from .proactive import SETTLE_SECONDS, ProactiveBridge, claim_key
 from .proactive_writer import ProactiveWriter
 from .wording import italian, localize
 from .proposals import ProposalService, new_id
@@ -234,6 +234,7 @@ class CoordinatorRouter:
                 say=self._say,
                 activity=self._activity,
                 written=self._spoken.written if self._spoken is not None else None,
+                settle_seconds=SETTLE_SECONDS,
             )
             if proactive_writer is not None
             else None
@@ -349,6 +350,10 @@ class CoordinatorRouter:
             self._asked[claim_key(text)] = now
             if self.proactive is not None:
                 self.proactive.claim(text)
+        if self.proactive is not None:
+            speaker = getattr(message, "speaker", None)
+            if isinstance(speaker, int):
+                self.proactive.heard(speaker, self._roster().get(self._as_web(speaker), "member"), getattr(message, "text", "") or "", int(time.time() * 1000))
         try:
             await self._late_progress_reply(message)
         except Exception:  # reading a late reply must never break the chat
@@ -462,6 +467,8 @@ class CoordinatorRouter:
             return
         await self._load_identities()
         who = self._roster().get(self._as_web(speaker)) or name or "member"
+        if self.proactive is not None:
+            self.proactive.heard(speaker, who, text, ended_at_ms)
         if self._spoken is None:
             await self._keep_spoken(speaker, who, text)
             return

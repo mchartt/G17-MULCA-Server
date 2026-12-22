@@ -187,6 +187,8 @@ class NothingToDraft(ValueError):
 TASK_RULES = {
     ProposalKind.TASK_OWNER: """\
 Situation: the group agreed an action but nobody took it or gave it a date.
+While members are still working out what to do or how ("how many?", "shall we ask
+in class?", "tried that"), they are on it together: no card.
 - task_id: the id of a plan task without owner if the action is that task, else null.
 - title: the action, short and concrete.
 - owner_id: suggest the member whose skills or free hours fit best, using only
@@ -196,6 +198,8 @@ Situation: the group agreed an action but nobody took it or gave it a date.
   day said without its month ("by the 5th") is the next one to come.""",
     ProposalKind.DELEGATION: """\
 Situation: several members are discussing a task one person could do alone.
+While they are still working out how to do it ("how many?", "shall we ask in
+class?", "tried that"), the discussion is the work: no card.
 Do not suggest anyone: a member will press "I'll take it".
 - title: the simple task, short and concrete.
 - due_date: YYYY-MM-DD only if a date was said in the chat, else null.

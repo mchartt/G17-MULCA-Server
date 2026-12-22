@@ -73,6 +73,7 @@ def _no_welcome_delay(monkeypatch):
     from muca_server.cognition.coordination import router
 
     monkeypatch.setattr(router, "WELCOME_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(router, "SETTLE_SECONDS", 0.0)  # R14: the pause left to people
 
 
 @pytest.fixture

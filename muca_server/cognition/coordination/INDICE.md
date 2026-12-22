@@ -43,13 +43,18 @@ group member applies it, inside one database transaction.
 | `plan_writes.py` | 109 | SQL writes of tasks, decisions and "Not now" used by the appliers (M3). |
 | `writer.py` | 163 | Asks the model for a draft, in a fixed JSON shape, validated. |
 | `proactive_writer.py` | 249 | Drafts CS5/CS2/CS3 cards, grounded on numbered chat lines (M3). |
-| `proactive.py` | 238 | The bridge from a fired strategy to a card, with rules R1-R8 (M3; R8 = no card while the plan opener listens). |
+| `proactive.py` | 790 | The bridge from a fired strategy to a card, with rules R1-R15 (listed in its docstring; R8 = no card while the plan opener listens, R13 = quiet on request, R14 = people answer first, R15 = at most two unasked cards waiting). |
 | `opener.py` | 377 | CS-OPEN-01: after the charter, asks "How do you want to plan the work?" (an `assistant_text` frame), listens (60 s minimum, 5 s quiet, 10 min cap), drafts an `approach` card (or a CS3 `decision` card when the answers differ); "Plan together" = command `approach`. |
 | `checkin.py` | 90 | M4: plan against reality, computed in code (late, blocked, due soon, no owner, milestone, dependency). |
 | `plan_writer.py` | 230 | M4: model drafts for /planning, /checkin options, answers to "why did we decide X?" with the decisions they rest on, and answers to "@coordinator ...?" from the saved tasks, milestones and decisions. |
 | `plan_commands.py` | 175 | M4: the commands planning, checkin, task, why, ask (one model command at a time, in the background). |
 | `web_research.py` | 380 | Web research: what may leave the server (`private_reason`), the bounded loop (`WebResearcher`), the check that every cited page was really returned (`check_findings`), and the message with its sources. No model code: the provider is `agents/openai/web_research.py`. |
 | `open_fact.py` | 130 | CS8: an outside fact the group is stuck on, looked up without being asked; every doubt ends in silence. |
+| `research_memory.py` | 119 | Web answers already checked, kept 7 days (1 for moving topics) and found again by an exact index on the question's content words: the same question is not paid for twice. |
+| `idea.py` | 109 | CS9: one idea when the group says it is stuck; every doubt ends in silence. |
+| `quiet.py` | 45 | R13: "don't step in for a while" and "you can speak again", read from the chat in code. |
+| `photo_request.py` | 67 | Is a photo shared without naming Cadence meant for it? Used by the `look` command. |
+| `spoken_text.py` | 229 | Corrects a spoken line beside the call before the coordinator reads it (readers wait 1 s at most); numbers, days, names and negations may not change, otherwise the raw line stays. |
 | `attached_files.py` | 200 | Files shared in the chat: read against the plan, kept as documents, their changes proposed as cards. |
 | `router.py` | 271 | Receives the coordinator messages of one session and answers them. |
 | `settings.py` | 50 | The on/off switch, the proposal lifetime, the timed check-in interval and the text model, from the environment. |
