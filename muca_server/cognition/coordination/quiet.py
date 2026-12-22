@@ -43,3 +43,19 @@ def quiet_request(text: str) -> bool | None:
     if _RESUME.search(text):
         return _NEGATED.search(text) is not None
     return True if _QUIET.search(text) else None
+
+
+# "stai zitta" has none of the everyday words wording.italian looks for.
+_ITALIAN = re.compile(r"\b(?:zitt[oaie]|silenzio|smettila|basta|evita|lasciaci|solo|puoi|torna|ricomincia|riprendi|intervieni)\b", re.IGNORECASE)
+
+
+def quiet_reply(quiet: bool, language: str, asked: str) -> str:
+    """
+    What Cadence says when the model has no words for it. Asked to be quiet, it
+    tends to answer with nothing: three times out of four on 22/12 the member read
+    "The coordinator is not available right now", though the quiet had begun.
+    """
+    it = language == "it" or (language != "en" and _ITALIAN.search(asked) is not None)
+    if quiet:
+        return "Va bene, vi lascio parlare. Se vi servo, chiamatemi per nome." if it else "OK, I'll stay quiet. Call me by name if you need me."
+    return "Eccomi, torno a intervenire quando serve." if it else "I'm back: I'll step in when it helps."

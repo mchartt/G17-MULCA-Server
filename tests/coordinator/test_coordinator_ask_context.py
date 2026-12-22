@@ -106,3 +106,18 @@ def test_a_formula_gets_back_the_backslashes_json_took():
 
     assert mend_latex("$\frac{a}{b} \times \beta$") == "$\\frac{a}{b} \\times \\beta$"
     assert mend_latex("col\tvalue") == "col\tvalue"
+
+
+async def test_asked_to_be_quiet_cadence_says_so_even_when_the_model_has_no_words(tmp_path):
+    """Live, 22/12: the model obeyed with an empty answer and the member read "not available right now"."""
+    group = Group(tmp_path, *[answer("")] * 8)
+    web, web_q = await open_web_space(group)
+    for asked, said in [
+        ("Cadence, please stay quiet for a bit", "OK, I'll stay quiet."),
+        ("Cadence, stai zitta un attimo", "Va bene, vi lascio parlare."),
+        ("Cadence, you can speak again", "I'm back"),
+    ]:
+        notice = await ask(web, web_q, asked)
+        assert notice.ok and notice.text.startswith(said)
+    notice = await ask(web, web_q, "Cadence, who owns the slides?")
+    assert not notice.ok  # any other empty answer is still a failure
