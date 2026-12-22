@@ -681,7 +681,7 @@ class PlanCommands:
         readable = [f for f in files if f.seen]
         it = italian(state.language, question or " ".join(line.split(": ", 1)[-1] for line in chat[-10:]))
         if not readable and not question:
-            await self._finish_files(message, said, file_notes(files, kept=[], refused="", it=it))
+            await self._finish_files(message, said, file_notes(files, refused="", it=it))
             return
         answer = await self._writer.answer_question(
             question,
@@ -703,16 +703,14 @@ class PlanCommands:
             it = written_in_italian(answer.answer)
             await self._note_progress(answer, state, now)
             readable = with_read_text(readable, answer.pictures or {})
-        kept, refused = [], ""
+        refused = ""
         if self._keep_document is not None and (answer is None or answer.relevant):
             for f in readable:
                 if not f.text:  # a picture with nothing to keep, or not read this time
                     continue
                 problem = await self._keep_document(f.name, f.text, message.member_id)
                 refused = problem or refused
-                if not problem:
-                    kept.append(f)
-        notes = file_notes(files, kept=kept, refused=localize(refused, it), it=it)
+        notes = file_notes(files, refused=localize(refused, it), it=it)
         if answer is None:
             failed = "Ora non riesco ad analizzarlo: richiedimelo tra poco." if it else "I can't go through it right now: ask me again in a moment."
             await self._finish_files(message, said, f"{failed} {notes}".strip())
@@ -745,7 +743,7 @@ class PlanCommands:
             )
         if notes:
             words.append(notes)
-        # The attached files are named in the note already: not again as sources.
+        # The attached files are the ones just shared: not named again as sources.
         attached = {f.name for f in files}
         shown = replace(answer, answer="\n\n".join(words), documents=[d for d in answer.documents if d not in attached])
         await self._finish_files(message, said, ask_text(shown, members, it=it), remembered=answer.answer)

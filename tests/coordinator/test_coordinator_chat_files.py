@@ -62,7 +62,7 @@ async def test_a_file_is_read_whole_kept_and_its_changes_become_cards(store):
     assert "the end of the minutes" in seen(client.calls[0]) and "[file: minutes.pdf]" in seen(client.calls[0])
     assert [c["kind"] for c in cards] == ["checkin", "plan"]
     assert all(c["status"] == "pending" and c["rationale"] == "From “minutes.pdf”, shared by Ada in the chat." for c in cards)
-    assert notice.ok and "“minutes.pdf” is now in the project's documents." in notice.text
+    assert notice.ok and "documents" not in notice.text  # kept, and not announced: it goes without saying
     state = await store.load_state()
     assert [d.name for d in state.documents] == ["minutes.pdf"]
     assert len(state.tasks) == 1 and state.tasks[0].due_date is None  # nothing before the click
@@ -138,7 +138,7 @@ async def test_a_past_date_is_left_out_and_a_change_that_does_not_fit_never_stop
 async def test_when_the_model_fails_the_file_is_kept_and_cadence_says_so(store):
     router, queue, _ = make(store, "not json", "not json")
     notice, _ = await share(router, queue, file("verbale.docx"), question="ho caricato il verbale della riunione")
-    assert "richiedimelo" in notice.text and "è ora tra i documenti" in notice.text
+    assert "richiedimelo" in notice.text and "documenti" not in notice.text
     assert len((await store.load_state()).documents) == 1
 
 
@@ -200,7 +200,7 @@ async def test_a_picture_is_shown_to_the_model_and_only_what_it_says_is_kept(sto
     assert JPEG not in text["text"]
     assert [c["payload"]["title"] for c in cards] == ["Order the sensors"]
     assert await store.document_texts() == [("board.jpg", "To do: order the sensors")]  # never the picture
-    assert "“board.jpg” is now in the project's documents." in notice.text
+    assert notice.text == "The board adds one task: it is on the card."
 
 
 async def test_a_picture_with_nothing_to_keep_or_a_failed_call_leaves_no_document(store):
